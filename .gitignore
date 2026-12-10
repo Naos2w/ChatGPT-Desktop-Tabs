@@ -1,0 +1,29 @@
+# .NET / IDE build output
+bin/
+obj/
+.vs/
+TestResults/
+artifacts/
+publish/
+*.user
+*.suo
+
+# Local diagnostic output and rendered test previews
+self-test.txt
+probe.txt
+preview-*.png
+rail-*.png
+rail-*.txt
+*.log
+*.dmp
+*.zip
+
+# Local conversation metadata and secrets (never commit)
+rail.json
+workspace.json
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+credentials.json

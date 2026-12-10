@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ChatGPT.Workspace.Native</AssemblyName>
+    <RootNamespace>WorkspaceNative</RootNamespace>
+    <Version>0.5.2</Version>
+  </PropertyGroup>
+</Project>

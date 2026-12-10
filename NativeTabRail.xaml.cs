@@ -1,0 +1,600 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using Microsoft.Win32;
+using System.Diagnostics;
+using System.Globalization;
+
+namespace WorkspaceNative;
+public partial class NativeTabRail : Window
+{
+    private readonly RailState _state;
+    private readonly bool _preview;
+    private readonly DispatcherTimer _timer=new(){Interval=TimeSpan.FromMilliseconds(180)};
+    private readonly RailVisibility _visibility=new();
+    private readonly TabActivityTracker _activity=new();
+    private readonly RailScrollMotion _motion=new();
+    private readonly DispatcherTimer _scrollTimer=new(DispatcherPriority.Render){Interval=TimeSpan.FromMilliseconds(16)};
+    private readonly Stopwatch _scrollClock=new();
+    private HwndSource? _railSource;
+    private bool _scrollLayoutReady;
+    private DateTime _lastStatusPaint=DateTime.MinValue;
+    private RailSlot? _slot;
+    private RailPlacement? _placement;
+    private Task? _refreshTask;
+    private bool _menuOpen;
+    private DateTime _lastLayoutRead=DateTime.MinValue;
+    private NativeWindow? _target;
+    private SidebarSnapshot? _snapshot;
+    private DateTime _lastRead=DateTime.MinValue;
+    private bool _busy;
+    private bool _closing;
+    private nint _handle;
+    private string? _currentTitle;
+    private string? _lastStatus;
+    private static readonly string[] Keys=["Bg","Panel","Hover","Selected","Line","Ink","Muted","Accent","AccentText"];
+    private static readonly string[] Dark=["#17191D","#202328","#292D33","#343940","#373D46","#F3F4F6","#A9B1BE","#76C9B6","#122622"];
+    private static readonly string[] Light=["#F7F7F8","#FFFFFF","#F0F1F3","#E5E7EB","#D9DCE0","#202124","#68717E","#087A66","#FFFFFF"];
+    public NativeTabRail(RailState state,bool preview=false)
+    {
+        _state=state;_preview=preview;
+        InitializeComponent();
+        if(_preview)SeedPreviewActivity();
+        ApplyTheme();
+        Rebuild();
+        _scrollLayoutReady=true;
+        _scrollTimer.Tick+=ScrollFrame;
+        _timer.Tick+=Tick;
+        Closed+=(_,_)=>{_closing=true;_timer.Stop();StopMotion();_railSource?.RemoveHook(RailHwndHook);};
+        if(!_preview)
+        {
+            _handle=new WindowInteropHelper(this).EnsureHandle();
+            _railSource=HwndSource.FromHwnd(_handle);
+            _railSource?.AddHook(RailHwndHook);
+            _timer.Start();
+        }
+    }
+    public static bool SystemDark()
+    {
+        try{using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");return (key?.GetValue("AppsUseLightTheme") as int? ?? 0)==0;}catch{return true;}
+    }
+    private void ApplyTheme()
+    {
+        for(int i=0;i<Keys.Length;i++)Application.Current.Resources[Keys[i]]=new SolidColorBrush((Color)ColorConverter.ConvertFromString((_state.Dark?Dark:Light)[i]));
+        var bg=(Color)ColorConverter.ConvertFromString((_state.Dark?Dark:Light)[0]);
+        var clear=Color.FromArgb(0,bg.R,bg.G,bg.B);
+        LeftFade.Background=new LinearGradientBrush(bg,clear,0);
+        RightFade.Background=new LinearGradientBrush(clear,bg,0);
+    }
+    private void Persist()
+    {
+        if(_preview)return;
+        try{TabRailStore.Save(_state);}catch(Exception ex) when(ex is System.IO.IOException or UnauthorizedAccessException){Notice("分頁設定暫時無法儲存，目前只保留在記憶體中。");}
+    }
+    private void Rebuild()
+    {
+        StopMotion();
+        Tabs.Children.Clear();
+        var uniqueCurrent=_currentTitle is not null&&_state.Tabs.Count(t=>t.Title==_currentTitle)==1&&(_preview||_snapshot?.Rows.Count(r=>r.Key.Title==_currentTitle)==1);
+        foreach(var key in _state.Tabs)
+        {
+            var active=uniqueCurrent&&key.Title==_currentTitle;
+            var tab=new Border{Margin=new Thickness(2,2,2,2),CornerRadius=new CornerRadius(7),BorderThickness=new Thickness(1),Padding=new Thickness(0),MaxWidth=278,SnapsToDevicePixels=true};
+            tab.Tag=key;
+            tab.SetResourceReference(Border.BackgroundProperty,active?"Panel":"Bg");
+            tab.SetResourceReference(Border.BorderBrushProperty,active?"Accent":"Line");
+            var row=new StackPanel{Orientation=Orientation.Horizontal};
+            // Reserve the semibold width even for inactive tabs so the whole
+            // strip stays still when background status or selection changes.
+            var textMeasure=new FormattedText(key.Title,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+                new Typeface(FontFamily,FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal),12,Brushes.Black,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            var label=new TextBlock{Text=key.Title,FontSize=12,Width=Math.Clamp(Math.Ceiling(textMeasure.WidthIncludingTrailingWhitespace)+3,48,132),
+                TextTrimming=TextTrimming.CharacterEllipsis,TextWrapping=TextWrapping.NoWrap,VerticalAlignment=VerticalAlignment.Center,FontWeight=active?FontWeights.SemiBold:FontWeights.Normal};
+            // Fixed status slot: both execution and unread are visible, while
+            // background updates never shift neighboring tabs or move click targets.
+            var statusText=new TextBlock{FontSize=11,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center};
+            var unreadText=new TextBlock{Text="未讀",FontSize=10,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(3,0,0,0)};
+            var statusRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
+            statusRow.Children.Add(statusText);statusRow.Children.Add(unreadText);
+            var statusChip=new Border{CornerRadius=new CornerRadius(4),Height=20,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(4,0,4,0),Child=statusRow};
+            var statusSlot=new Grid{Width=88,Margin=new Thickness(0,0,5,0)};
+            statusSlot.Children.Add(statusChip);
+            var content=new StackPanel{Orientation=Orientation.Horizontal};
+            content.Children.Add(statusSlot);content.Children.Add(label);
+            var open=new Button{Style=(Style)FindResource("RailButton"),Content=content,Padding=new Thickness(6,0,2,0),Background=Brushes.Transparent,ToolTip=key.Title+" · "+key.Section};
+            AutomationProperties.SetName(open,"切換至 "+key.Title);
+            open.Click+=async (_,_)=>await Navigate(key);
+            var close=new Button{Style=(Style)FindResource("RailButton"),Content="×",Width=24,FontSize=14,Padding=new Thickness(0),Background=Brushes.Transparent,ToolTip="關閉分頁（不刪除官方對話）"};
+            AutomationProperties.SetName(close,"關閉分頁 "+key.Title);
+            close.Click+=(_,_)=>{_state.Tabs.Remove(key);_activity.Forget(key);Persist();Rebuild();};
+            row.Children.Add(open);row.Children.Add(close);tab.Child=row;Tabs.Children.Add(tab);
+        }
+        if(_state.Tabs.Count==0)
+        {
+            var empty=new TextBlock{Text="＋ 加入常用對話",Margin=new Thickness(9,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+            empty.SetResourceReference(TextBlock.ForegroundProperty,"Muted");Tabs.Children.Add(empty);
+        }
+        UpdateActive();
+        UpdateOverflow();
+        Dispatcher.BeginInvoke(UpdateOverflow,DispatcherPriority.Loaded);
+    }
+    private void UpdateOverflow()
+    {
+        if(Scroller is null||PrevButton is null||NextButton is null||LeftFade is null||RightFade is null)return;
+        var overflow=Scroller.ScrollableWidth>1;
+        // Always reserve both arrow slots: no viewport resize/visibility loop.
+        var visibility=overflow?Visibility.Visible:Visibility.Hidden;
+        if(PrevButton.Visibility!=visibility)PrevButton.Visibility=NextButton.Visibility=visibility;
+        var left=overflow&&Scroller.HorizontalOffset>.5;
+        var right=overflow&&Scroller.HorizontalOffset<Scroller.ScrollableWidth-.5;
+        if(PrevButton.IsEnabled!=left)PrevButton.IsEnabled=left;
+        if(NextButton.IsEnabled!=right)NextButton.IsEnabled=right;
+        LeftFade.Visibility=left?Visibility.Visible:Visibility.Collapsed;
+        RightFade.Visibility=right?Visibility.Visible:Visibility.Collapsed;
+    }
+    private void Tick(object? sender,EventArgs e)
+    {
+        if(_preview||_closing)return;
+        var now=DateTime.UtcNow;
+        if(now-_lastStatusPaint>TimeSpan.FromSeconds(1)){UpdateActive();_lastStatusPaint=now;}
+        var fg=GetForegroundWindow();
+        var own=IsOwnForeground(fg);
+        var targetValid=_target is not null&&IsWindow(_target.Handle);
+        var targetForeground=targetValid&&(fg==_target!.Handle||OwnedBy(fg,_target.Handle));
+        // Keep the same target while the rail or any of its popup HWNDs has focus.
+        if(!targetValid||(!own&&!targetForeground&&now-_lastLayoutRead>TimeSpan.FromSeconds(1)))
+        {
+            _lastLayoutRead=now;
+            var found=DesktopBridge.Windows().FirstOrDefault(w=>w.Handle==fg||OwnedBy(fg,w.Handle));
+            if(found is not null&&(_target is null||found.Handle!=_target.Handle))
+            {
+                _target=found;_snapshot=null;_slot=null;_placement=null;_currentTitle=null;
+                _activity.Clear();_lastRead=DateTime.MinValue;UpdateActive();
+            }
+        }
+        targetValid=_target is not null&&IsWindow(_target.Handle)&&!IsIconic(_target.Handle);
+        targetForeground=targetValid&&(fg==_target!.Handle||OwnedBy(fg,_target.Handle));
+        var related=targetForeground||own;
+        if(!_visibility.ShouldShow(now,targetValid,related))
+        {
+            if(Picker.IsOpen)Picker.IsOpen=false;
+            if(NoticePopup.IsOpen)NoticePopup.IsOpen=false;
+            if(IsVisible){StopMotion();Hide();}
+            _placement=null;
+            // Read-only monitoring while another app is foreground, so we can
+            // observe completion without focusing or changing ChatGPT.
+            if(targetValid&&_state.Tabs.Count>0&&!_busy&&now-_lastRead>TimeSpan.FromSeconds(5))
+                _=RefreshAsync(_target!);
+            return;
+        }
+        if(!targetValid||!GetWindowRect(_target!.Handle,out var r))return;
+        var width=r.Right-r.Left;
+        var dpi=NativeSidebar.GetDpiForWindow(_target.Handle);
+        // Last known-good slot is independent of transient sidebar reads.
+        // A failed scan must never tear down the interactive window.
+        var placement=_slot?.Place(r.Left,r.Top,width,dpi);
+        if(placement is RailPlacement next)
+        {
+            if(!IsVisible)
+            {
+                Position(next);
+                Show();
+                Position(next);
+                _placement=next;
+                UpdateOverflow();
+            }
+            else if(_placement!=next)
+            {
+                Position(next);
+                _placement=next;
+                UpdateOverflow();
+            }
+        }
+        else if(IsVisible&&_slot is not null&&(_slot.Dpi!=dpi||width-_slot.LeftInset-_slot.RightInset<160))
+        {
+            // Only confirmed geometry constraints may hide the strip.
+            // Do not hide for a failed accessibility read.
+            StopMotion();Hide();_placement=null;
+        }
+        bool geometryChanged=_slot is null||Math.Abs(_slot.Width-width)>20||_slot.Dpi!=dpi;
+        if(!_busy&&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen&&
+            (geometryChanged||now-_lastRead>TimeSpan.FromSeconds(3))&&
+            now-_lastRead>TimeSpan.FromMilliseconds(500))
+            _=RefreshAsync(_target);
+    }
+    private void Position(RailPlacement p)
+    {
+        const uint SWP_NOZORDER=0x0004,SWP_NOACTIVATE=0x0010,SWP_NOOWNERZORDER=0x0200;
+        SetWindowPos(_handle,0,p.X,p.Y,p.Width,p.Height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    }
+    private bool IsOwnForeground(nint fg)
+    {
+        if(fg==0)return false;
+        if(fg==_handle||OwnedBy(fg,_handle))return true;
+        GetWindowThreadProcessId(fg,out uint pid);
+        return pid==(uint)Environment.ProcessId;
+    }
+    private Task RefreshAsync(NativeWindow target)
+    {
+        if(_refreshTask is {IsCompleted:false})return _refreshTask;
+        return _refreshTask=RefreshCoreAsync(target);
+    }
+    private async Task RefreshCoreAsync(NativeWindow target)
+    {
+        try
+        {
+            var s=await Task.Run(()=>NativeSidebar.Read(target.Handle));
+            if(_closing||_target?.Handle!=target.Handle)return;
+            AcceptSnapshot(s,target.Handle);
+        }
+        catch(Exception ex) when(ex is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException)
+        {
+            // Keep the last valid slot and cached picker data. A transient UIA
+            // provider failure is not a window visibility event.
+        }
+        finally{_lastRead=DateTime.UtcNow;}
+    }
+    private void AcceptSnapshot(SidebarSnapshot s,nint handle)
+    {
+        _snapshot=s;
+        if(s.Ready)
+        {
+            var dpi=NativeSidebar.GetDpiForWindow(handle);
+            _slot=new(s.LeftInset,s.RightInset,s.Height,s.Width,dpi);
+        }
+        _currentTitle=s.CurrentTitle;
+        _activity.Observe(s.Activities,_state.Tabs,DateTime.UtcNow);
+        UpdateActive();
+    }
+    private void UpdateActive()
+    {
+        var uniqueCurrent=_currentTitle is not null&&_state.Tabs.Count(t=>t.Title==_currentTitle)==1&&(_preview||_snapshot?.Rows.Count(r=>r.Key.Title==_currentTitle)==1);
+        foreach(var tab in Tabs.Children.OfType<Border>())
+        {
+            if(tab.Tag is not ChatKey key)continue;
+            var active=uniqueCurrent&&key.Title==_currentTitle;
+            if(tab.Child is StackPanel row&&row.Children.Count>0&&row.Children[0] is Button open&&open.Content is StackPanel content&&content.Children.Count==2&&content.Children[0] is Grid slot&&slot.Children[0] is Border chip&&chip.Child is StackPanel status&&status.Children[0] is TextBlock statusText&&status.Children[1] is TextBlock unreadText&&content.Children[1] is TextBlock label)
+            {
+                var weight=active?FontWeights.SemiBold:FontWeights.Normal;
+                if(label.FontWeight!=weight)
+                {
+                    label.FontWeight=weight;
+                    tab.SetResourceReference(Border.BackgroundProperty,active?"Panel":"Bg");
+                    tab.SetResourceReference(Border.BorderBrushProperty,active?"Accent":"Line");
+                }
+                var now=DateTime.UtcNow;
+                var state=_activity.Get(key,now);
+                var hasUnread=_activity.IsUnread(key,now);
+                var visual=TabActivityTracker.Visual(state,_state.Dark);
+                var shortLabel=visual.Glyph+" "+TabActivityTracker.ShortLabel(state);
+                if(statusText.Text!=shortLabel)statusText.Text=shortLabel;
+                var color=(Color)ColorConverter.ConvertFromString(visual.Color);
+                SetBrush(statusText,TextBlock.ForegroundProperty,color);
+                SetBrush(chip,Border.BackgroundProperty,Color.FromArgb(_state.Dark?(byte)35:(byte)24,color.R,color.G,color.B));
+                var showUnread=hasUnread&&state!=TabActivity.Unread;
+                unreadText.Visibility=showUnread?Visibility.Visible:Visibility.Collapsed;
+                SetBrush(unreadText,TextBlock.ForegroundProperty,(Color)ColorConverter.ConvertFromString(TabActivityTracker.Visual(TabActivity.Unread,_state.Dark).Color));
+                var description=visual.Text+(showUnread?"；另有未讀更新":"");
+                var tooltip=key.Title+" · "+key.Section+"\n"+description;
+                if(!Equals(open.ToolTip,tooltip))open.ToolTip=tooltip;
+                if(AutomationProperties.GetHelpText(open)!=description)AutomationProperties.SetHelpText(open,description);
+            }
+        }
+    }
+    private static void SetBrush(DependencyObject target,DependencyProperty property,Color color)
+    {
+        if(target.GetValue(property) is SolidColorBrush current&&current.Color==color)return;
+        var brush=new SolidColorBrush(color);brush.Freeze();target.SetValue(property,brush);
+    }
+    private static bool OwnedBy(nint window,nint owner)
+    {
+        if(window==0||owner==0)return false;
+        for(int i=0;i<6;i++){window=GetWindow(window,4);if(window==0)return false;if(window==owner)return true;}
+        return false;
+    }
+    private async void Add_Click(object sender,RoutedEventArgs e)
+    {
+        NoticePopup.IsOpen=false;
+        if(Picker.IsOpen){Picker.IsOpen=false;return;}
+        Picker.IsOpen=true;
+        FindBox.Text="";
+        RenderChoices();
+        // Do not replace a list while the user may be pressing an item.
+        // Cached choices remain usable; only fill the initial empty picker.
+        if(!_preview&&_target is not null&&!_busy&&Choices.Items.Count==0)
+        {
+            var target=_target;
+            await RefreshAsync(target);
+            if(Picker.IsOpen&&_target?.Handle==target.Handle)RenderChoices();
+        }
+    }
+    private void Picker_Opened(object? sender,EventArgs e){FindBox.Focus();Keyboard.Focus(FindBox);}
+    private void Find_Changed(object sender,TextChangedEventArgs e){if(Choices is not null)RenderChoices();}
+    private IEnumerable<ChatKey> Available()
+    {
+        if(_preview)return new ChatKey[]{new("產品規劃","已釘選"),new("每週研究","最近"),new("桌面原型","專案"),new("介面設計","專案")};
+        return _snapshot?.UniqueRows.Select(r=>r.Key)??[];
+    }
+    private void RenderChoices()
+    {
+        var q=FindBox.Text.Trim();
+        var available=Available().Where(k=>!_state.Tabs.Contains(k)).OrderByDescending(k=>k.Title==_currentTitle).ToList();
+        var list=available.Where(k=>q.Length==0||(k.Title+" "+k.Section).Contains(q,StringComparison.CurrentCultureIgnoreCase)).ToList();
+        Choices.ItemsSource=list;
+        if(list.Count>0)Choices.SelectedIndex=0;
+        PickerInfo.Text=list.Count==0?"沒有符合的可加入對話；請展開官方側欄或調整搜尋。":$"{list.Count} 個對話可加入 · 保留原有區段";
+    }
+    private async Task Add(ChatKey key)
+    {
+        if(_state.Tabs.Contains(key))return;
+        if(_state.Tabs.Count>=50){Notice("最多保留 50 個分頁，請先關閉不用的分頁。");return;}
+        _state.Tabs.Add(key);Persist();Rebuild();Picker.IsOpen=false;
+        await Navigate(key);
+    }
+    private async void Choice_Click(object sender,RoutedEventArgs e){e.Handled=true;if(sender is Button{Tag:ChatKey k})await Add(k);}
+    private async void Choice_DoubleClick(object sender,MouseButtonEventArgs e){if(Choices.SelectedItem is ChatKey k)await Add(k);}
+    private async void Choice_KeyDown(object sender,KeyEventArgs e){if(e.Key==Key.Enter&&Choices.SelectedItem is ChatKey k){e.Handled=true;await Add(k);}}
+    private async Task Navigate(ChatKey key)
+    {
+        if(_preview){_currentTitle=key.Title;UpdateActive();RevealTab(key);return;}
+        if(_busy){Notice("正在切換對話，請稍後再試。");return;}
+        RevealTab(key);
+        if(_target is null||!IsWindow(_target.Handle)){Notice("請先開啟官方 ChatGPT 桌面版。");return;}
+        var target=_target;_busy=true;
+        try
+        {
+            if(_refreshTask is {IsCompleted:false})await _refreshTask;
+            if(_closing||_target?.Handle!=target.Handle)return;
+            // Never steal focus if the user has left both our rail and ChatGPT.
+            var fg=GetForegroundWindow();
+            if(fg!=target.Handle&&!IsOwnForeground(fg)&&!OwnedBy(fg,target.Handle))return;
+            if(!NativeSidebar.IsForeground(target.Handle)&&!DesktopBridge.Focus(target))
+            {Notice("請先將官方 ChatGPT 視窗切換到前景，再點選分頁。");return;}
+            var result=await Task.Run(()=>{
+                var s=NativeSidebar.Read(target.Handle);
+                var routed=NativeSidebar.Navigate(target.Handle,s,key,out var verified);
+                return (routed,verified,NativeSidebar.Read(target.Handle));
+            });
+            AcceptSnapshot(result.Item3,target.Handle);
+            if(!result.Item1){Notice("無法唯一辨識此對話。請在官方側欄展開原本的區段，或重新加入這個分頁。");return;}
+            if(!result.Item2){Notice("已要求官方程式開啟對話，但目前無法獨立確認目標。");}
+            else{_lastStatus=null;}
+            DesktopBridge.Focus(target);
+        }
+        catch(Exception ex) when(ex is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException)
+        {Notice("官方介面暫時無法操作，請重新展開側欄後再試。");}
+        finally{_busy=false;_lastRead=DateTime.UtcNow;}
+    }
+    private void Notice(string message)
+    {
+        _lastStatus=message;Picker.IsOpen=false;NoticeText.Text=message;
+        if(IsVisible)NoticePopup.IsOpen=true;
+    }
+    private void More_Click(object sender,RoutedEventArgs e)
+    {
+        var menu=new ContextMenu();
+        var theme=new MenuItem{Header=_state.Dark?"切換淺色":"切換深色"};theme.Click+=(_,_)=>{_state.Dark=!_state.Dark;ApplyTheme();Rebuild();Persist();};
+        var refresh=new MenuItem{Header="重新連接官方桌面版"};refresh.Click+=(_,_)=>{_lastRead=DateTime.MinValue;};
+        var quit=new MenuItem{Header="離開分頁列"};quit.Click+=(_,_)=>Close();
+        menu.Items.Add(theme);menu.Items.Add(refresh);menu.Items.Add(new Separator());menu.Items.Add(quit);
+        menu.PlacementTarget=(UIElement)sender;
+        _menuOpen=true;menu.Closed+=(_,_)=>_menuOpen=false;menu.IsOpen=true;
+    }
+    private void Prev_Click(object sender,RoutedEventArgs e)=>ScrollBy(-RailScrollMotion.PageDistance(Scroller.ViewportWidth));
+    private void Next_Click(object sender,RoutedEventArgs e)=>ScrollBy(RailScrollMotion.PageDistance(Scroller.ViewportWidth));
+    private void Scroll_Wheel(object sender,MouseWheelEventArgs e)
+    {
+        // Vertical wheel up = left, down = right. Preserve fractional deltas.
+        ScrollBy(RailScrollMotion.WheelDistance(e.Delta,false));
+        e.Handled=true;
+    }
+    private nint RailHwndHook(nint hwnd,int msg,nint wParam,nint lParam,ref bool handled)
+    {
+        const int WM_MOUSEHWHEEL=0x020E;
+        if(msg!=WM_MOUSEHWHEEL||_closing||!IsVisible)return 0;
+        // Only handle native horizontal-wheel input delivered to this HWND.
+        // No global hook or forwarding into the ChatGPT conversation.
+        var delta=unchecked((short)((long)wParam>>16));
+        if(delta!=0){ScrollBy(RailScrollMotion.WheelDistance(delta,true));handled=true;}
+        return 0;
+    }
+    private bool AnimateScroll=>_preview||SystemParameters.ClientAreaAnimation;
+    private void ScrollBy(double distance)
+    {
+        if(!_scrollLayoutReady||_closing)return;
+        _motion.Nudge(distance,Scroller.HorizontalOffset,Scroller.ScrollableWidth,AnimateScroll);
+        StartMotion();
+    }
+    private void StartMotion()
+    {
+        if(!_motion.Active)
+        {
+            Scroller.ScrollToHorizontalOffset(_motion.Position);
+            _scrollTimer.Stop();_scrollClock.Reset();
+            return;
+        }
+        // The existing motion is retargeted, not restarted.
+        if(!_scrollTimer.IsEnabled&&!_preview)
+        {
+            _scrollClock.Restart();
+            _scrollTimer.Start();
+        }
+    }
+    private void ScrollFrame(object? sender,EventArgs e)
+    {
+        if(_closing||!IsVisible){StopMotion();return;}
+        var elapsed=_scrollClock.Elapsed.TotalSeconds;_scrollClock.Restart();
+        AdvanceScroll(elapsed);
+    }
+    private void AdvanceScroll(double elapsed)
+    {
+        var offset=_motion.Advance(elapsed,Scroller.ScrollableWidth);
+        Scroller.ScrollToHorizontalOffset(offset);
+        if(!_motion.Active){_scrollTimer.Stop();_scrollClock.Reset();}
+    }
+    private void StopMotion()
+    {
+        _scrollTimer.Stop();_scrollClock.Reset();
+        if(Scroller is not null)_motion.Reset(Scroller.HorizontalOffset,Scroller.ScrollableWidth);
+    }
+    private void Scroller_Changed(object sender,ScrollChangedEventArgs e)
+    {
+        if(!_scrollLayoutReady)return;
+        if(e.ExtentWidthChange!=0||e.ViewportWidthChange!=0)
+        {
+            if(_motion.Active)_motion.Constrain(Scroller.ScrollableWidth);
+            else _motion.Reset(Scroller.HorizontalOffset,Scroller.ScrollableWidth);
+        }
+        UpdateOverflow();
+    }
+    private void RevealTab(ChatKey key)
+    {
+        // Only on explicit navigation/add, never when polling status or when
+        // the user has intentionally scrolled away from the current tab.
+        Dispatcher.BeginInvoke(new Action(()=>
+        {
+            if(_closing)return;
+            var tab=Tabs.Children.OfType<Border>().FirstOrDefault(t=>Equals(t.Tag,key));
+            if(tab is null||Scroller.ViewportWidth<=0)return;
+            var start=tab.TranslatePoint(new Point(0,0),Tabs).X;
+            var end=start+tab.ActualWidth;
+            var offset=RailScrollMotion.RevealTarget(Scroller.HorizontalOffset,Scroller.ViewportWidth,start,end,Scroller.ScrollableWidth);
+            _motion.GoTo(offset,Scroller.HorizontalOffset,Scroller.ScrollableWidth,AnimateScroll);
+            StartMotion();
+        }),DispatcherPriority.Loaded);
+    }
+    private async void Rail_KeyDown(object sender,KeyEventArgs e)
+    {
+        if(e.Key==Key.Escape){Picker.IsOpen=NoticePopup.IsOpen=false;return;}
+        if((Keyboard.Modifiers&ModifierKeys.Control)==0)return;
+        if(e.Key==Key.T){Add_Click(this,new RoutedEventArgs());e.Handled=true;}
+        else if(e.Key>=Key.D1&&e.Key<=Key.D9){var i=e.Key-Key.D1;if(i<_state.Tabs.Count){e.Handled=true;await Navigate(_state.Tabs[i]);}}
+    }
+    public static RailState PreviewState(bool overflow=false)
+    {
+        var state=new RailState{Tabs=[new("產品規劃","已釘選"),new("每週研究","最近"),new("桌面原型","專案"),new("介面設計","專案")],Dark=true};
+        if(overflow)state.Tabs.AddRange(new[]{"使用者體驗研究","測試與驗收","專案開發進度","工作日誌","旅行計畫","投資分析","版本發布","設計規範"}.Select(x=>new ChatKey(x,"最近")));
+        return state;
+    }
+    internal void PrepareRailFixture(double width,bool end=false)
+    {
+        RailRoot.Measure(new Size(width,34));
+        RailRoot.Arrange(new Rect(0,0,width,34));
+        RailRoot.UpdateLayout();
+        if(end)Scroller.ScrollToHorizontalOffset(Scroller.ScrollableWidth);
+        Dispatcher.Invoke(()=>RailRoot.UpdateLayout(),DispatcherPriority.Background);
+        UpdateOverflow();
+    }
+    internal int RunScrollUiChecks()
+    {
+        if(!_preview)throw new InvalidOperationException();
+        int count=0;
+        void Check(bool ok,string label){if(!ok)throw new InvalidOperationException("Scroll UI FAIL: "+label);count++;}
+        void Flush()=>Dispatcher.Invoke(()=>RailRoot.UpdateLayout(),DispatcherPriority.Background);
+        void Wheel(UIElement sender,int delta)
+        {
+            var args=new MouseWheelEventArgs(Mouse.PrimaryDevice,Environment.TickCount,delta){RoutedEvent=Mouse.PreviewMouseWheelEvent};
+            sender.RaiseEvent(args);
+            Check(args.Handled,"wheel consumed by rail");
+        }
+        void Finish()
+        {
+            for(int i=0;i<60&&_motion.Active;i++){AdvanceScroll(.016);Flush();}
+            Flush();
+        }
+        PrepareRailFixture(520);
+        Check(Scroller.ScrollableWidth>500,"real WPF horizontal overflow");
+        Check(!PrevButton.IsEnabled&&NextButton.IsEnabled,"start arrows");
+        var first=Tabs.Children.OfType<Border>().First();
+        var width=first.ActualWidth;
+        Wheel(first,-120);
+        Check(_motion.Active&&_motion.Target>0,"routed wheel schedules animation");
+        AdvanceScroll(.016);Flush();
+        var intermediate=Scroller.HorizontalOffset;
+        Check(intermediate>0&&intermediate<112,"intermediate WPF offset");
+        Wheel(RailActions,-120);
+        Check(_motion.Target>=223,"wheel over action area accumulates");
+        AdvanceScroll(.016);Flush();
+        Check(Scroller.HorizontalOffset>intermediate,"second frame moves right");
+        Finish();
+        Check(Math.Abs(Scroller.HorizontalOffset-224)<1.1,"exact accumulated end");
+        Check(PrevButton.IsEnabled&&NextButton.IsEnabled,"middle arrows");
+        var before=Scroller.HorizontalOffset;
+        _currentTitle=_state.Tabs[1].Title;UpdateActive();Flush();
+        Check(Math.Abs(first.ActualWidth-width)<.1,"active change preserves tab width");
+        Check(Math.Abs(Scroller.HorizontalOffset-before)<1.1,"status refresh preserves scroll");
+        Wheel(first,120);AdvanceScroll(.016);Flush();
+        Check(Scroller.HorizontalOffset<before,"wheel up reverses left");
+        Finish();
+        Check(Math.Abs(Scroller.HorizontalOffset-112)<1.1,"left movement ends exactly");
+        ScrollBy(100000);Finish();
+        Check(Math.Abs(Scroller.HorizontalOffset-Scroller.ScrollableWidth)<1.1&&!NextButton.IsEnabled&&PrevButton.IsEnabled,"right edge stops");
+        Check(LeftFade.Visibility==Visibility.Visible&&RightFade.Visibility==Visibility.Collapsed,"right edge hint");
+        ScrollBy(-100000);Finish();
+        Check(Scroller.HorizontalOffset<1.1&&!PrevButton.IsEnabled&&NextButton.IsEnabled,"left edge stops");
+        Check(LeftFade.Visibility==Visibility.Collapsed&&RightFade.Visibility==Visibility.Visible,"left edge hint");
+        return count;
+    }
+    private void SeedPreviewActivity()
+    {
+        var evidence=new[]{ActivityEvidence.Running,ActivityEvidence.Completed,ActivityEvidence.Unread,ActivityEvidence.NoMarker};
+        var observations=_state.Tabs.Select((key,i)=>(key,obs:new ActivityObservation(evidence[i%evidence.Length],i%evidence.Length is 1 or 2))).ToDictionary(x=>x.key,x=>x.obs);
+        _activity.Observe(new(true,observations),_state.Tabs,DateTime.UtcNow);
+        _currentTitle=_state.Tabs.FirstOrDefault()?.Title;
+    }
+    internal int RunChecks()
+    {
+        if(!_preview)throw new InvalidOperationException();
+        var count=0;
+        void Check(bool ok,string label){if(!ok)throw new InvalidOperationException(label);count++;}
+        Check(Tabs.Children.Count==4,"rendered four tabs");
+        var slots=Tabs.Children.OfType<Border>().Select(t=>((StackPanel)((Button)((StackPanel)t.Child).Children[0]).Content).Children[0]).OfType<Grid>().ToList();
+        var texts=slots.Select(s=>(StackPanel)((Border)s.Children[0]).Child).ToList();
+        Check(texts.Select(t=>((TextBlock)t.Children[0]).Text).SequenceEqual(new[]{"● 執行中","✓ 已完成","• 未讀","· 未確認"}),"distinct readable status labels rendered");
+        Check(slots.All(s=>s.Width==88),"fixed status width prevents reflow");
+        var unread=((TextBlock)texts[1].Children[1]);
+        Check(unread.Visibility==Visibility.Visible,"completion and unread shown simultaneously");
+        Check(((TextBlock)texts[2].Children[1]).Visibility==Visibility.Collapsed,"unread-only label is not duplicated");
+        var secondKey=_state.Tabs[1];_activity.Observe(new(true,new Dictionary<ChatKey,ActivityObservation>{[secondKey]=new(ActivityEvidence.NoMarker)}),_state.Tabs,DateTime.UtcNow);UpdateActive();
+        Check(unread.Visibility==Visibility.Collapsed&&((TextBlock)texts[1].Children[0]).Text=="✓ 已完成","clearing unread preserves completion");
+        Check(Available().Count()==4,"picker source");
+        _state.Tabs.RemoveAt(0);Rebuild();Check(Tabs.Children.Count==3,"remove shortcut");
+        FindBox.Text="產品";RenderChoices();Check(Choices.Items.Count==1,"search actual title");
+        var key=(ChatKey)Choices.Items[0];_state.Tabs.Add(key);Rebuild();Check(Tabs.Children.Count==4,"add shortcut");
+        var existing=Tabs.Children.OfType<Border>().First(x=>Equals(x.Tag,key));
+        _currentTitle=key.Title;UpdateActive();Check(Tabs.Children.Count==4,"active title");
+        Check(ReferenceEquals(existing,Tabs.Children.OfType<Border>().First(x=>Equals(x.Tag,key))),"background refresh preserves clickable controls");
+        var now=DateTime.UtcNow;var visibility=new RailVisibility();
+        Check(!visibility.ShouldShow(now,true,false),"unrelated foreground initially hidden");
+        Check(visibility.ShouldShow(now,true,true),"related foreground visible");
+        Check(visibility.ShouldShow(now.AddMilliseconds(180),true,false),"one transient foreground loss");
+        Check(visibility.ShouldShow(now.AddMilliseconds(360),true,true),"popup focus remains related");
+        Check(visibility.ShouldShow(now.AddMilliseconds(900),true,false),"short focus transition tolerated");
+        Check(!visibility.ShouldShow(now.AddMilliseconds(1200),true,false),"unrelated app hides after grace");
+        Check(visibility.ShouldShow(now.AddMilliseconds(1300),true,true),"returns on foreground");
+        Check(!visibility.ShouldShow(now.AddMilliseconds(1310),false,true),"minimized or closed target hides");
+        var slot=new RailSlot(320,140,33,1713,96);
+        var first=slot.Place(97,89,1713,96);
+        Check(first==new RailPlacement(417,91,1253,33),"verified safe placement");
+        Check(slot.Place(97,89,1713,96)==first,"unchanged geometry is stable");
+        Check(slot.Place(107,99,1713,96)==new RailPlacement(427,101,1253,33),"follows target move");
+        Check(slot.Place(107,99,1200,96)==new RailPlacement(427,101,740,33),"conservative resize");
+        Check(slot.Place(97,89,500,96)==null,"too narrow is safely hidden");
+        Check(slot.Place(97,89,1713,144)==null,"DPI change requires fresh measurement");
+        _state.Dark=false;ApplyTheme();Rebuild();Check(_state.Tabs.Count==4,"theme");
+        return count;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct RECT{public int Left,Top,Right,Bottom;}
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd,out RECT r);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd,uint command);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint insertAfter,int x,int y,int cx,int cy,uint flags);
+}
