@@ -1,54 +1,190 @@
 # ChatGPT Desktop Tabs
 
-An **unofficial Windows companion** for the ChatGPT desktop app, built with C# and WPF. Current version: **v0.5.3**.
+**Your existing ChatGPT desktop app, now with conversation tabs.**
 
-This independent project is not affiliated with or endorsed by OpenAI. It uses public Windows UI Automation controls and does not require an OpenAI API key.
+[English](README.md) · [繁體中文](README.zh-TW.md)
 
-This release uses the real installed ChatGPT desktop application. The default launch opens only a narrow native tab strip over a measured unused portion of its title bar. It does not embed a website, change the official app files, or replace its Chat/Work/Codex/Projects/Recents UI.
+Windows · C# / WPF · .NET 9 · v0.5.3
 
-## Start
+ChatGPT Desktop Tabs is an unofficial Windows companion that adds a compact conversation tab bar to the existing ChatGPT desktop app. Keep the original sidebar, projects, Chat, Work and Codex interface; switch between your frequently used conversations from the top of the window.
 
-Requirements: Windows, the official ChatGPT desktop app, and the .NET 9 SDK for building from source (.NET 9 Desktop Runtime for a compiled executable).
+It is a native overlay, not a browser extension, embedded website, replacement ChatGPT client or modification of the official application. It uses your existing signed-in desktop app and does not require an OpenAI API key.
 
-Clone or download the repository, open the official ChatGPT desktop app, then run `start-tabs.bat` from the project directory. The launcher builds the companion if necessary. The companion follows the foreground ChatGPT window and hides when another application is active for more than 750 ms. v0.4.1 enforces one running rail per Windows session; repeated launches exit without creating competing overlays. Position is updated only when geometry changes. Transient accessibility failures preserve the last valid title-bar slot and do not destroy/recreate the tab controls. The old v0.3 manager is preserved only via the optional `--manager` argument; it is no longer the default.
+## Preview
 
-## Use
+**Dark mode**
 
-- Click + and choose a conversation from the official sidebar. Search matches its exact accessibility title or section. Expand the original sidebar/section if it is not exposed.
-- Click a tab to request navigation in the real official app. The active highlight is based on an independently matched title, not just a click.
-- Click × to remove the shortcut, never the official conversation.
-- Hover the tab strip and use the regular mouse wheel: up scrolls left, down scrolls right. Native horizontal-wheel input delivered to the strip is supported. Fractional wheel deltas accumulate into one smooth ease-out motion; direction reversal cancels old queued travel. Left/right arrows scroll a viewport-relative distance, disable at the ends, and edge fades indicate hidden tabs. Explicitly opening a tab reveals it, while status polling preserves scroll position. Windows reduced-animation preferences are respected.
-- Compact vector status icons: rotating light-blue arc for running, muted green check for observed completion, lavender hollow circle for unread, gray minus-circle for idle, amber warning triangle for attention, red circled cross for errors, and a subtle gray dash for unknown. Unread is independent of execution status, so the green check and lavender ring may coexist. Tooltips explain status without using space in the tab. Rotation respects Windows animation preferences.
-- Read-only status synchronization runs approximately every 3 seconds in the foreground and every 5 seconds in the background, including a minimized window when its accessibility provider is available. Each tracked tab is updated independently from its exposed sidebar row, without changing focus or rebuilding the tab controls. A successfully observed markerless row is idle (no activity marker shown); an absent or stale row is unknown. An already observed completion is preserved through reading and switching. Completion does not guarantee task success.
-- One session-scoped named mutex protects normal startup and the optional manager across v0.4.1+ releases; duplicate launches exit, and lock access failures fail closed.
-- The ⋯ menu changes light/dark theme, reconnects, or closes the strip. Ctrl+1–9 works while the strip has keyboard focus.
-- Duplicate title/section pairs are excluded rather than guessed. If a conversation is renamed, moved, no longer exposed, or ambiguous, re-add it. Tab switching across modes or collapsed sections is not guaranteed.
-- Only explicit saved title/section keys and theme are stored locally in %LOCALAPPDATA%\ChatGPTWorkspaceNative\rail.json. No message body, API key, cookies, token, network service, or official application modifications.
+![Dark-mode tab bar with a running indicator, completed and unread icons, an unread icon and an idle icon](docs/images/tab-bar-dark.png)
 
-## Build and tests
+**Light mode**
 
-Requires Windows and .NET 9 Desktop Runtime (SDK for building). Use a separate output path so a running older manager is not overwritten.
+![Light-mode tab bar showing the same sample conversations and status icons](docs/images/tab-bar-light.png)
+
+These are previews rendered by the actual WPF tab bar using fictional conversation titles, not screenshots of a signed-in account.
+
+## Features
+
+| Feature | Description |
+| --- | --- |
+| Native desktop integration | Attaches a thin tab strip to a measured available area of the official app's title bar. |
+| Conversation tabs | Add existing conversations from the official sidebar, search by title or section, and switch from the tab bar. |
+| Activity indicators | Compact vector icons for running, observed completion, unread updates, idle, attention and errors. |
+| Background synchronization | Reads exposed status information independently for each saved tab without automatically opening conversations. |
+| Smooth horizontal scrolling | Vertical and native horizontal mouse-wheel input, accumulated motion, immediate direction reversal, overflow arrows and edge fades. |
+| Persistent workspace | Restores saved tabs and appearance preferences after restarting the companion. |
+| Stable layout | Status changes preserve tab width and click targets; background polling does not rebuild the tab controls. |
+| Single-instance protection | Prevents duplicate overlays within the same Windows session. |
+| Light and dark themes | Switch the companion theme from its menu; animations respect Windows animation preferences. |
+
+## Quick start
+
+### Requirements
+
+- Windows with the official ChatGPT desktop app installed and signed in.
+- .NET 9 SDK when building from source: [Download .NET 9](https://dotnet.microsoft.com/en-us/download/dotnet/9.0).
+- .NET 9 Desktop Runtime if running an already-built executable instead of building it.
+
+A separate GitHub Release installer is not currently provided.
+
+### Run from source
+
+Clone the repository:
+
+```powershell
+git clone https://github.com/Naos2w/ChatGPT-Desktop-Tabs.git
+cd ChatGPT-Desktop-Tabs
+```
+
+Open the official ChatGPT desktop app, then run:
+
+```powershell
+.\start-tabs.bat
+```
+
+The launcher builds the companion if the current executable is missing and then starts it. No additional ChatGPT sign-in is required. The tab bar follows the official foreground window and hides when you switch to another application. Repeated launches do not create additional tab bars.
+
+## Usage
+
+| Action | How to use |
+| --- | --- |
+| Add a conversation | Click **+**, search the exposed sidebar conversations and select one. |
+| Switch conversations | Click the conversation tab. |
+| Remove a tab | Click **×**; this removes only the saved shortcut, never the original conversation. |
+| Scroll left / right | Hover the tab bar and scroll the wheel up / down, use a horizontal wheel, or click the arrows. |
+| Settings | Click **⋯** to change the theme, reconnect to the desktop app or quit the companion. |
+
+Expand the relevant section in the original ChatGPT sidebar if a conversation is not available in the picker. The companion excludes ambiguous title-and-section pairs rather than guessing which conversation to open.
+
+### Keyboard shortcuts
+
+These shortcuts apply while the companion has keyboard focus. They are not global Windows hotkeys.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl + T` | Open the conversation picker |
+| `Ctrl + 1` – `Ctrl + 9` | Select the corresponding saved tab |
+| `Esc` | Close the companion's picker or notice |
+
+## Status indicators
+
+The tab bar uses low-saturation, theme-aware vector icons rather than text badges.
+
+| Icon appearance | Meaning |
+| --- | --- |
+| ◌ Light-blue rotating arc | Running — the official interface exposes an active processing signal. |
+| ✓ Muted green check | Observed completion or end of execution; not a guarantee of task success. |
+| ○ Lavender hollow circle | Unread update; completion has not necessarily been established. |
+| ⊖ Gray minus-circle | Idle — the observed sidebar row does not show an active processing marker. |
+| △ Amber warning triangle | An explicit attention or approval signal. |
+| ⊗ Red circled cross | An explicit error signal. |
+| – Subtle gray dash | Status is unavailable, ambiguous or stale. |
+
+Unread and execution status are tracked separately. A green check and a lavender ring can appear together. Once the official unread marker clears, the unread indicator disappears without discarding the previously observed completion state.
+
+Hover over a tab for its full status description.
+
+### How synchronization works
+
+The companion uses read-only Windows UI Automation to inspect accessible conversation rows and status markers. It polls approximately every three seconds in the foreground and five seconds in the background when saved tabs exist. It also attempts to synchronize while the desktop app is minimized.
+
+Status polling does not change the selected conversation, submit messages or take focus away from other applications. It retains the last reliable observation through transient failures; missing or stale signals eventually become unknown. A row without a running marker is not evidence of successful completion.
+
+## Build and verify
+
+Build the application manually:
 
 ```powershell
 dotnet build -c Release -o bin\rail-v0.5.3
+```
+
+Run the current build:
+
+```powershell
+.\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe
+```
+
+Run the WPF, state-machine and scrolling regression checks:
+
+```powershell
 $exe = (Resolve-Path .\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe).Path
-Start-Process $exe -ArgumentList '--rail-self-test','--output','rail-test.txt' -Wait
+$p = Start-Process $exe -ArgumentList '--rail-self-test','--output','rail-test.txt' -Wait -PassThru
+Get-Content rail-test.txt
+$p.ExitCode
+```
+
+An exit code of `0` indicates a passing run. Version 0.5.3 passed 115 local regression checks (37 tab-bar UI, 35 activity, 24 scroll-model and 19 scroll-UI checks).
+
+Optional read-only desktop probe and mock preview:
+
+```powershell
 Start-Process $exe -ArgumentList '--probe-tabs','--output','rail-probe.txt' -Wait
 Start-Process $exe -ArgumentList '--rail-preview','--output','rail-dark.png' -Wait
 ```
 
-Optional live switch test: only run when official ChatGPT Desktop is in the foreground, with no unsaved draft. The test selects one uniquely identifiable visible conversation and attempts to restore the original. It never sends messages. Check the result rather than assuming an invocation succeeded.
+The probe requires the official desktop app to be running. The preview uses fictional data. Neither is a substitute for a full live navigation test.
 
-Known limitations: this is a separate non-injected native overlay, not an official in-process extension. UI Automation is dependent on the current desktop release; the initial background invocation did not verify an alternate conversation, and foreground navigation requires real end-to-end validation. The preview uses sample titles.
+## Architecture
 
-Official keyboard commands: https://learn.chatgpt.com/docs/app/commands
+```text
+Official ChatGPT desktop app
+           ↕ Windows UI Automation
+Sidebar discovery and activity observations
+           ↓
+Per-tab state tracking
+           ↓
+Native WPF tab bar
+```
+
+| Source | Responsibility |
+| --- | --- |
+| `NativeSidebar.cs` | Discover and navigate exposed official conversation controls. |
+| `NativeActivity.cs` | Interpret activity observations and track each conversation's state. |
+| `NativeTabRail.xaml` / `.xaml.cs` | Native tab-bar layout, interaction and window attachment. |
+| `RailStatusIcons.cs` | Theme-aware vector status icons and running animation. |
+| `RailScrollMotion.cs` | Smooth horizontal motion and boundary handling. |
+| `RailTracking.cs` | Foreground visibility, safe placement and polling cadence. |
+| `TabRailStore.cs` | Persist locally saved conversation shortcuts and theme. |
 
 ## Privacy and compatibility
 
-The companion reads conversation titles, section labels and exposed status markers locally through Windows UI Automation. Saved tabs and appearance settings remain in the user's local application-data directory. Diagnostic output, generated previews and personal settings are excluded from version control. There is no telemetry, external server or conversation-content collection in this project.
+- The companion stores saved conversation titles, section keys and theme preferences locally at `%LOCALAPPDATA%\ChatGPTWorkspaceNative\rail.json`.
+- It does not collect conversation bodies, account credentials, cookies or API keys, and does not send telemetry or run an external service.
+- Private configuration, diagnostic logs and real-account screenshots are excluded from the repository. Published preview images contain only fictional sample data.
+- The overlay does not inject code into ChatGPT or modify the official application's files.
 
-Desktop UI changes can affect detection or navigation. A visible status is an observation of the official UI, not a guarantee of a successful AI task. No automatic message submission is performed.
+### Known limitations
 
-## License
+- This is an independent companion, not an official ChatGPT extension. Changes to the desktop app's accessibility interface may affect navigation or status detection.
+- Hidden or collapsed sections, renamed or moved conversations, duplicate titles and minimized windows may make status or navigation unavailable.
+- The running and unread signals have been observed on a real desktop installation. Completion transitions are covered by regression tests, but live completion and all cross-section navigation cases are not guaranteed.
+- A tab is a navigation shortcut within the existing desktop app. It is not a separate ChatGPT process or a guarantee of simultaneous execution.
 
-A separate open-source license has not yet been selected. Public source visibility is not an open-source license.
+## Feedback
+
+If you encounter a problem, open a [GitHub issue](https://github.com/Naos2w/ChatGPT-Desktop-Tabs/issues). Include the companion version, Windows version, official desktop app version if available, and steps to reproduce. Remove private conversation titles, personal information and credentials from any screenshot or log before attaching it.
+
+## License and disclaimer
+
+The source is publicly viewable. A separate open-source license has not yet been selected.
+
+This independent project is not affiliated with, sponsored by or endorsed by OpenAI. ChatGPT and the official desktop app belong to their respective owners.
