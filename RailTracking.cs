@@ -12,6 +12,15 @@ internal sealed class RailVisibility
         return _lastRelated is DateTime last&&now-last<TimeSpan.FromMilliseconds(750);
     }
 }
+internal static class RailPolling
+{
+    internal static bool ShouldRefresh(DateTime now,DateTime lastRead,bool targetExists,bool foreground,bool hasTabs,bool navigationBusy,bool geometryChanged)
+    {
+        if(!targetExists||navigationBusy||(!foreground&&!hasTabs))return false;
+        var interval=foreground?(geometryChanged?TimeSpan.FromMilliseconds(500):TimeSpan.FromSeconds(3)):TimeSpan.FromSeconds(5);
+        return now-lastRead>=interval;
+    }
+}
 internal readonly record struct RailPlacement(int X,int Y,int Width,int Height);
 internal sealed record RailSlot(int LeftInset,int RightInset,int Height,int Width,uint Dpi)
 {

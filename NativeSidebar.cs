@@ -73,7 +73,10 @@ public static class NativeSidebar
             }
         }
         var current=ReadHeader(root,bounds,rows.Select(x=>x.Key.Title));
-        return new(rows,current,left,right,height,(int)bounds.Width){Activities=NativeActivity.Read(root,sidebar,rows,current)};
+        return new(rows,current,left,right,height,(int)bounds.Width)
+        {
+            Activities=NativeActivity.Read(root,sidebar,rows,current,()=>ReadHeader(root,bounds,rows.Select(x=>x.Key.Title)))
+        };
     }
     private static AutomationElement? FindTop(AutomationElement e,string token,int depth,double maxY)
     {

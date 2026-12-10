@@ -26,7 +26,7 @@ internal static class NativeActivity
         Has(Running,name)?ActivityEvidence.Running:Has(Completed,name)?ActivityEvidence.Completed:
         Has(Attention,name)?ActivityEvidence.Attention:Has(Error,name)?ActivityEvidence.Error:ActivityEvidence.Unknown;
     internal static ActivityEvidence ComposerLabel(string name)=>Has(Ready,name)?ActivityEvidence.Ready:Has(Stop,name)?ActivityEvidence.Running:ActivityEvidence.Unknown;
-    internal static ActivitySnapshot Read(AutomationElement root,AutomationElement? sidebar,IReadOnlyList<ChatRow> rows,string? currentTitle)
+    internal static ActivitySnapshot Read(AutomationElement root,AutomationElement? sidebar,IReadOnlyList<ChatRow> rows,string? currentTitle,Func<string?> readCurrentTitle)
     {
         if(sidebar is null||rows.Count==0)return ActivitySnapshot.Unavailable;
         try
@@ -61,7 +61,7 @@ internal static class NativeActivity
                         var evidence=ComposerLabel(c.Name);
                         if(evidence!=ActivityEvidence.Unknown)explicitStates.Add(evidence);
                     }
-                    if(explicitStates.Count==1)
+                    if(explicitStates.Count==1&&string.Equals(readCurrentTitle(),currentTitle,StringComparison.Ordinal))
                     {
                         var key=current[0].Key;
                         var evidence=explicitStates.Single();
@@ -160,11 +160,27 @@ internal sealed class TabActivityTracker
                 else if(stable)entry.State=TabActivity.Unknown;
                 continue;
             }
-            // Retain a positively observed end marker until the next run, even
-            // after visiting and clearing the official unread marker.
+            // An exposed row with no activity marker is idle by sidebar
+            // evidence, not an unavailable row. Switching away removes the
+            // current composer's Ready signal but must not reset that status.
+            // A confirmed end stays until a new positive activity signal.
             if(entry.State==TabActivity.Finished)continue;
-            entry.State=obs.Evidence==ActivityEvidence.Unread?TabActivity.Unread:
-                obs.Evidence==ActivityEvidence.Ready?TabActivity.Idle:TabActivity.Unknown;
+            if(obs.Evidence==ActivityEvidence.Unread)
+            {
+                entry.State=TabActivity.Unread;
+                continue;
+            }
+            if(obs.Evidence==ActivityEvidence.NoMarker)
+            {
+                if(entry.State is TabActivity.Attention or TabActivity.Error)
+                {
+                    // Transient disappearance of an explicit issue is not a
+                    // reliable recovery. Wait for a stable observation.
+                    if(stable)entry.State=TabActivity.Idle;
+                }
+                else entry.State=TabActivity.Idle;
+            }
+            else entry.State=obs.Evidence==ActivityEvidence.Ready?TabActivity.Idle:TabActivity.Unknown;
         }
     }
     internal TabActivity Get(ChatKey key,DateTime now)
@@ -186,12 +202,12 @@ internal sealed class TabActivityTracker
     };
     internal static (string Glyph,string Text,string Color) Visual(TabActivity state,bool dark)=>state switch
     {
-        TabActivity.Running=>("●","執行中（官方顯示處理中）",dark?"#79ADFF":"#2563EB"),
-        TabActivity.Finished=>("✓","已完成／結束（結果未驗證）",dark?"#7ADDB0":"#16794D"),
-        TabActivity.Unread=>("•","有未讀更新（未確認執行結束）",dark?"#C0AEFF":"#7552B8"),
-        TabActivity.Attention=>("!","需要操作或核准",dark?"#F5C77D":"#9C5B08"),
-        TabActivity.Error=>("!","官方顯示執行錯誤",dark?"#FCA5A5":"#B42318"),
-        TabActivity.Idle=>("○","可輸入／閒置",dark?"#A9B1BE":"#68717E"),
-        _=>("·","狀態未確認",dark?"#A9B1BE":"#68717E")
+        TabActivity.Running=>("●","執行中（官方顯示處理中）",dark?"#91BCE5":"#497FAF"),
+        TabActivity.Finished=>("✓","已完成／結束（結果未驗證）",dark?"#91BFA2":"#478365"),
+        TabActivity.Unread=>("•","有未讀更新（未確認執行結束）",dark?"#BEADDE":"#8871AD"),
+        TabActivity.Attention=>("!","需要操作或核准",dark?"#D9B378":"#A06C25"),
+        TabActivity.Error=>("!","官方顯示執行錯誤",dark?"#E89090":"#BA4545"),
+        TabActivity.Idle=>("○","閒置（側欄未顯示執行訊號）",dark?"#919AA7":"#7A8490"),
+        _=>("·","狀態未確認：官方訊號不足或已過期",dark?"#747E8B":"#969CA5")
     };
 }

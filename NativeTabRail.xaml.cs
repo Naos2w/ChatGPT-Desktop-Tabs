@@ -50,7 +50,8 @@ public partial class NativeTabRail : Window
         _scrollLayoutReady=true;
         _scrollTimer.Tick+=ScrollFrame;
         _timer.Tick+=Tick;
-        Closed+=(_,_)=>{_closing=true;_timer.Stop();StopMotion();_railSource?.RemoveHook(RailHwndHook);};
+        IsVisibleChanged+=(_,_)=>{if(!_closing)UpdateActive();};
+        Closed+=(_,_)=>{_closing=true;_timer.Stop();StopMotion();StopStatusAnimations();_railSource?.RemoveHook(RailHwndHook);};
         if(!_preview)
         {
             _handle=new WindowInteropHelper(this).EnsureHandle();
@@ -79,12 +80,13 @@ public partial class NativeTabRail : Window
     private void Rebuild()
     {
         StopMotion();
+        StopStatusAnimations();
         Tabs.Children.Clear();
         var uniqueCurrent=_currentTitle is not null&&_state.Tabs.Count(t=>t.Title==_currentTitle)==1&&(_preview||_snapshot?.Rows.Count(r=>r.Key.Title==_currentTitle)==1);
         foreach(var key in _state.Tabs)
         {
             var active=uniqueCurrent&&key.Title==_currentTitle;
-            var tab=new Border{Margin=new Thickness(2,2,2,2),CornerRadius=new CornerRadius(7),BorderThickness=new Thickness(1),Padding=new Thickness(0),MaxWidth=278,SnapsToDevicePixels=true};
+            var tab=new Border{Margin=new Thickness(2,2,2,2),CornerRadius=new CornerRadius(7),BorderThickness=new Thickness(1),Padding=new Thickness(0),MaxWidth=218,SnapsToDevicePixels=true};
             tab.Tag=key;
             tab.SetResourceReference(Border.BackgroundProperty,active?"Panel":"Bg");
             tab.SetResourceReference(Border.BorderBrushProperty,active?"Accent":"Line");
@@ -95,17 +97,9 @@ public partial class NativeTabRail : Window
                 new Typeface(FontFamily,FontStyles.Normal,FontWeights.SemiBold,FontStretches.Normal),12,Brushes.Black,VisualTreeHelper.GetDpi(this).PixelsPerDip);
             var label=new TextBlock{Text=key.Title,FontSize=12,Width=Math.Clamp(Math.Ceiling(textMeasure.WidthIncludingTrailingWhitespace)+3,48,132),
                 TextTrimming=TextTrimming.CharacterEllipsis,TextWrapping=TextWrapping.NoWrap,VerticalAlignment=VerticalAlignment.Center,FontWeight=active?FontWeights.SemiBold:FontWeights.Normal};
-            // Fixed status slot: both execution and unread are visible, while
-            // background updates never shift neighboring tabs or move click targets.
-            var statusText=new TextBlock{FontSize=11,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center};
-            var unreadText=new TextBlock{Text="未讀",FontSize=10,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(3,0,0,0)};
-            var statusRow=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
-            statusRow.Children.Add(statusText);statusRow.Children.Add(unreadText);
-            var statusChip=new Border{CornerRadius=new CornerRadius(4),Height=20,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(4,0,4,0),Child=statusRow};
-            var statusSlot=new Grid{Width=88,Margin=new Thickness(0,0,5,0)};
-            statusSlot.Children.Add(statusChip);
+            var icons=new RailStatusIcons{Margin=new Thickness(0,0,3,0)};
             var content=new StackPanel{Orientation=Orientation.Horizontal};
-            content.Children.Add(statusSlot);content.Children.Add(label);
+            content.Children.Add(icons);content.Children.Add(label);
             var open=new Button{Style=(Style)FindResource("RailButton"),Content=content,Padding=new Thickness(6,0,2,0),Background=Brushes.Transparent,ToolTip=key.Title+" · "+key.Section};
             AutomationProperties.SetName(open,"切換至 "+key.Title);
             open.Click+=async (_,_)=>await Navigate(key);
@@ -147,17 +141,22 @@ public partial class NativeTabRail : Window
         var targetValid=_target is not null&&IsWindow(_target.Handle);
         var targetForeground=targetValid&&(fg==_target!.Handle||OwnedBy(fg,_target.Handle));
         // Keep the same target while the rail or any of its popup HWNDs has focus.
-        if(!targetValid||(!own&&!targetForeground&&now-_lastLayoutRead>TimeSpan.FromSeconds(1)))
+        if(now-_lastLayoutRead>TimeSpan.FromSeconds(1)&&(!targetValid||(!own&&!targetForeground)))
         {
             _lastLayoutRead=now;
-            var found=DesktopBridge.Windows().FirstOrDefault(w=>w.Handle==fg||OwnedBy(fg,w.Handle));
+            var candidates=DesktopBridge.Windows();
+            var found=candidates.FirstOrDefault(w=>w.Handle==fg||OwnedBy(fg,w.Handle));
+            // On startup, attach to the sole official window even when it is
+            // behind another app. Never choose arbitrarily among many windows.
+            if(found is null&&!targetValid&&candidates.Count==1)found=candidates[0];
             if(found is not null&&(_target is null||found.Handle!=_target.Handle))
             {
                 _target=found;_snapshot=null;_slot=null;_placement=null;_currentTitle=null;
                 _activity.Clear();_lastRead=DateTime.MinValue;UpdateActive();
             }
         }
-        targetValid=_target is not null&&IsWindow(_target.Handle)&&!IsIconic(_target.Handle);
+        var targetExists=_target is not null&&IsWindow(_target.Handle);
+        targetValid=targetExists&&!IsIconic(_target!.Handle);
         targetForeground=targetValid&&(fg==_target!.Handle||OwnedBy(fg,_target.Handle));
         var related=targetForeground||own;
         if(!_visibility.ShouldShow(now,targetValid,related))
@@ -168,7 +167,7 @@ public partial class NativeTabRail : Window
             _placement=null;
             // Read-only monitoring while another app is foreground, so we can
             // observe completion without focusing or changing ChatGPT.
-            if(targetValid&&_state.Tabs.Count>0&&!_busy&&now-_lastRead>TimeSpan.FromSeconds(5))
+            if(RailPolling.ShouldRefresh(now,_lastRead,targetExists,false,_state.Tabs.Count>0,_busy,false))
                 _=RefreshAsync(_target!);
             return;
         }
@@ -201,10 +200,9 @@ public partial class NativeTabRail : Window
             // Do not hide for a failed accessibility read.
             StopMotion();Hide();_placement=null;
         }
-        bool geometryChanged=_slot is null||Math.Abs(_slot.Width-width)>20||_slot.Dpi!=dpi;
-        if(!_busy&&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen&&
-            (geometryChanged||now-_lastRead>TimeSpan.FromSeconds(3))&&
-            now-_lastRead>TimeSpan.FromMilliseconds(500))
+        bool geometryChanged=(_slot is null||Math.Abs(_slot.Width-width)>20||_slot.Dpi!=dpi)
+            &&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen;
+        if(RailPolling.ShouldRefresh(now,_lastRead,targetExists,related,_state.Tabs.Count>0,_busy,geometryChanged))
             _=RefreshAsync(_target);
     }
     private void Position(RailPlacement p)
@@ -237,12 +235,14 @@ public partial class NativeTabRail : Window
             // Keep the last valid slot and cached picker data. A transient UIA
             // provider failure is not a window visibility event.
         }
-        finally{_lastRead=DateTime.UtcNow;}
+        finally{if(_target?.Handle==target.Handle)_lastRead=DateTime.UtcNow;}
     }
     private void AcceptSnapshot(SidebarSnapshot s,nint handle)
     {
-        _snapshot=s;
-        if(s.Ready)
+        // Keep the last usable catalog during temporary provider failures.
+        // Status observations are always applied independently below.
+        if(s.Rows.Count>0)_snapshot=s;
+        if(s.Ready&&!IsIconic(handle)&&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen)
         {
             var dpi=NativeSidebar.GetDpiForWindow(handle);
             _slot=new(s.LeftInset,s.RightInset,s.Height,s.Width,dpi);
@@ -258,7 +258,7 @@ public partial class NativeTabRail : Window
         {
             if(tab.Tag is not ChatKey key)continue;
             var active=uniqueCurrent&&key.Title==_currentTitle;
-            if(tab.Child is StackPanel row&&row.Children.Count>0&&row.Children[0] is Button open&&open.Content is StackPanel content&&content.Children.Count==2&&content.Children[0] is Grid slot&&slot.Children[0] is Border chip&&chip.Child is StackPanel status&&status.Children[0] is TextBlock statusText&&status.Children[1] is TextBlock unreadText&&content.Children[1] is TextBlock label)
+            if(tab.Child is StackPanel row&&row.Children.Count>0&&row.Children[0] is Button open&&open.Content is StackPanel content&&content.Children.Count==2&&content.Children[0] is RailStatusIcons icons&&content.Children[1] is TextBlock label)
             {
                 var weight=active?FontWeights.SemiBold:FontWeights.Normal;
                 if(label.FontWeight!=weight)
@@ -271,14 +271,8 @@ public partial class NativeTabRail : Window
                 var state=_activity.Get(key,now);
                 var hasUnread=_activity.IsUnread(key,now);
                 var visual=TabActivityTracker.Visual(state,_state.Dark);
-                var shortLabel=visual.Glyph+" "+TabActivityTracker.ShortLabel(state);
-                if(statusText.Text!=shortLabel)statusText.Text=shortLabel;
-                var color=(Color)ColorConverter.ConvertFromString(visual.Color);
-                SetBrush(statusText,TextBlock.ForegroundProperty,color);
-                SetBrush(chip,Border.BackgroundProperty,Color.FromArgb(_state.Dark?(byte)35:(byte)24,color.R,color.G,color.B));
+                icons.Set(state,hasUnread,_state.Dark,!_preview&&IsVisible&&SystemParameters.ClientAreaAnimation);
                 var showUnread=hasUnread&&state!=TabActivity.Unread;
-                unreadText.Visibility=showUnread?Visibility.Visible:Visibility.Collapsed;
-                SetBrush(unreadText,TextBlock.ForegroundProperty,(Color)ColorConverter.ConvertFromString(TabActivityTracker.Visual(TabActivity.Unread,_state.Dark).Color));
                 var description=visual.Text+(showUnread?"；另有未讀更新":"");
                 var tooltip=key.Title+" · "+key.Section+"\n"+description;
                 if(!Equals(open.ToolTip,tooltip))open.ToolTip=tooltip;
@@ -286,10 +280,11 @@ public partial class NativeTabRail : Window
             }
         }
     }
-    private static void SetBrush(DependencyObject target,DependencyProperty property,Color color)
+    private void StopStatusAnimations()
     {
-        if(target.GetValue(property) is SolidColorBrush current&&current.Color==color)return;
-        var brush=new SolidColorBrush(color);brush.Freeze();target.SetValue(property,brush);
+        foreach(var tab in Tabs.Children.OfType<Border>())
+            if(tab.Child is StackPanel row&&row.Children.Count>0&&row.Children[0] is Button open&&open.Content is StackPanel content&&content.Children[0] is RailStatusIcons icons)
+                icons.Stop();
     }
     private static bool OwnedBy(nint window,nint owner)
     {
@@ -542,7 +537,7 @@ public partial class NativeTabRail : Window
     }
     private void SeedPreviewActivity()
     {
-        var evidence=new[]{ActivityEvidence.Running,ActivityEvidence.Completed,ActivityEvidence.Unread,ActivityEvidence.NoMarker};
+        var evidence=new[]{ActivityEvidence.Running,ActivityEvidence.Completed,ActivityEvidence.Unread,ActivityEvidence.NoMarker,ActivityEvidence.Error,ActivityEvidence.Attention,ActivityEvidence.Unknown};
         var observations=_state.Tabs.Select((key,i)=>(key,obs:new ActivityObservation(evidence[i%evidence.Length],i%evidence.Length is 1 or 2))).ToDictionary(x=>x.key,x=>x.obs);
         _activity.Observe(new(true,observations),_state.Tabs,DateTime.UtcNow);
         _currentTitle=_state.Tabs.FirstOrDefault()?.Title;
@@ -553,15 +548,17 @@ public partial class NativeTabRail : Window
         var count=0;
         void Check(bool ok,string label){if(!ok)throw new InvalidOperationException(label);count++;}
         Check(Tabs.Children.Count==4,"rendered four tabs");
-        var slots=Tabs.Children.OfType<Border>().Select(t=>((StackPanel)((Button)((StackPanel)t.Child).Children[0]).Content).Children[0]).OfType<Grid>().ToList();
-        var texts=slots.Select(s=>(StackPanel)((Border)s.Children[0]).Child).ToList();
-        Check(texts.Select(t=>((TextBlock)t.Children[0]).Text).SequenceEqual(new[]{"● 執行中","✓ 已完成","• 未讀","· 未確認"}),"distinct readable status labels rendered");
-        Check(slots.All(s=>s.Width==88),"fixed status width prevents reflow");
-        var unread=((TextBlock)texts[1].Children[1]);
-        Check(unread.Visibility==Visibility.Visible,"completion and unread shown simultaneously");
-        Check(((TextBlock)texts[2].Children[1]).Visibility==Visibility.Collapsed,"unread-only label is not duplicated");
+        var icons=Tabs.Children.OfType<Border>().Select(t=>((StackPanel)((Button)((StackPanel)t.Child).Children[0]).Content).Children[0]).OfType<RailStatusIcons>().ToList();
+        Check(icons.Select(i=>i.State).SequenceEqual(new[]{TabActivity.Running,TabActivity.Finished,TabActivity.Unread,TabActivity.Idle}),"distinct icon states rendered");
+        Check(icons.All(i=>i.Width==RailStatusIcons.SlotWidth&&i.Children.Count==2&&i.Children.OfType<TextBlock>().Count()==0),"fixed vector-only status slots");
+        Check(icons[1].UnreadVisible,"completion and unread shown simultaneously");
+        Check(!icons[2].UnreadVisible,"unread-only ring is not duplicated");
+        icons[0].Set(TabActivity.Running,false,_state.Dark,true);
+        Check(icons[0].IsSpinning,"running icon rotates");
+        icons[0].Stop();
+        Check(!icons[0].IsSpinning,"hidden animation stops");
         var secondKey=_state.Tabs[1];_activity.Observe(new(true,new Dictionary<ChatKey,ActivityObservation>{[secondKey]=new(ActivityEvidence.NoMarker)}),_state.Tabs,DateTime.UtcNow);UpdateActive();
-        Check(unread.Visibility==Visibility.Collapsed&&((TextBlock)texts[1].Children[0]).Text=="✓ 已完成","clearing unread preserves completion");
+        Check(!icons[1].UnreadVisible&&icons[1].State==TabActivity.Finished,"clearing unread preserves completion");
         Check(Available().Count()==4,"picker source");
         _state.Tabs.RemoveAt(0);Rebuild();Check(Tabs.Children.Count==3,"remove shortcut");
         FindBox.Text="產品";RenderChoices();Check(Choices.Items.Count==1,"search actual title");
@@ -570,6 +567,14 @@ public partial class NativeTabRail : Window
         _currentTitle=key.Title;UpdateActive();Check(Tabs.Children.Count==4,"active title");
         Check(ReferenceEquals(existing,Tabs.Children.OfType<Border>().First(x=>Equals(x.Tag,key))),"background refresh preserves clickable controls");
         var now=DateTime.UtcNow;var visibility=new RailVisibility();
+        Check(RailPolling.ShouldRefresh(now,now.AddSeconds(-3),true,true,true,false,false),"foreground status polling");
+        Check(!RailPolling.ShouldRefresh(now,now.AddSeconds(-2),true,true,true,false,false),"foreground interval throttled");
+        Check(RailPolling.ShouldRefresh(now,now.AddSeconds(-5),true,false,true,false,false),"background and minimized status polling");
+        Check(!RailPolling.ShouldRefresh(now,now.AddSeconds(-4),true,false,true,false,false),"background interval throttled");
+        Check(!RailPolling.ShouldRefresh(now,DateTime.MinValue,false,false,true,false,false),"no polling after app closes");
+        Check(!RailPolling.ShouldRefresh(now,DateTime.MinValue,true,true,true,true,false),"no competing scan while navigating");
+        Check(!RailPolling.ShouldRefresh(now,DateTime.MinValue,true,false,false,false,false),"no unnecessary background scan without tabs");
+        Check(RailPolling.ShouldRefresh(now,now.AddMilliseconds(-500),true,true,true,false,true),"resize refresh cadence");
         Check(!visibility.ShouldShow(now,true,false),"unrelated foreground initially hidden");
         Check(visibility.ShouldShow(now,true,true),"related foreground visible");
         Check(visibility.ShouldShow(now.AddMilliseconds(180),true,false),"one transient foreground loss");
