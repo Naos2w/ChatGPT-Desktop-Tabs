@@ -4,7 +4,7 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-Windows · C# / WPF · .NET 9 · v0.5.3
+Windows · C# / WPF · .NET 9 · v0.5.6
 
 ChatGPT Desktop Tabs is an unofficial Windows companion that adds a compact conversation tab bar to the existing ChatGPT desktop app. Keep the original sidebar, projects, Chat, Work and Codex interface; switch between your frequently used conversations from the top of the window.
 
@@ -67,7 +67,8 @@ The launcher builds the companion if the current executable is missing and then 
 
 | Action | How to use |
 | --- | --- |
-| Add a conversation | Click **+**, search the exposed sidebar conversations and select one. |
+| Add the current conversation | Click **+** to add the conversation you are viewing directly. If it is already saved, reveal its existing tab. |
+| Find another conversation | Choose **⋯ → 搜尋並加入既有對話…** to refresh and search the official sidebar, then select a conversation. |
 | Switch conversations | Click the conversation tab. |
 | Remove a tab | Click **×**; this removes only the saved shortcut, never the original conversation. |
 | Scroll left / right | Hover the tab bar and scroll the wheel up / down, use a horizontal wheel, or click the arrows. |
@@ -81,7 +82,7 @@ These shortcuts apply while the companion has keyboard focus. They are not globa
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl + T` | Open the conversation picker |
+| `Ctrl + T` | Add the current conversation directly |
 | `Ctrl + 1` – `Ctrl + 9` | Select the corresponding saved tab |
 | `Esc` | Close the companion's picker or notice |
 
@@ -114,25 +115,25 @@ Status polling does not change the selected conversation, submit messages or tak
 Build the application manually:
 
 ```powershell
-dotnet build -c Release -o bin\rail-v0.5.3
+dotnet build -c Release -o bin\rail-v0.5.6
 ```
 
 Run the current build:
 
 ```powershell
-.\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe
+.\bin\rail-v0.5.6\ChatGPT.Workspace.Native.exe
 ```
 
 Run the WPF, state-machine and scrolling regression checks:
 
 ```powershell
-$exe = (Resolve-Path .\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe).Path
+$exe = (Resolve-Path .\bin\rail-v0.5.6\ChatGPT.Workspace.Native.exe).Path
 $p = Start-Process $exe -ArgumentList '--rail-self-test','--output','rail-test.txt' -Wait -PassThru
 Get-Content rail-test.txt
 $p.ExitCode
 ```
 
-An exit code of `0` indicates a passing run. Version 0.5.3 passed 115 local regression checks (37 tab-bar UI, 35 activity, 24 scroll-model and 19 scroll-UI checks).
+An exit code of `0` indicates a passing run. Version 0.5.6 passed 146 local regression checks (48 tab-bar UI and conversation-selection, 43 activity and header-identification, 24 scroll-model, 19 scroll-UI and 12 version-compatibility checks).
 
 Optional read-only desktop probe and mock preview:
 
@@ -171,6 +172,12 @@ Native WPF tab bar
 - It does not collect conversation bodies, account credentials, cookies or API keys, and does not send telemetry or run an external service.
 - Private configuration, diagnostic logs and real-account screenshots are excluded from the repository. Published preview images contain only fictional sample data.
 - The overlay does not inject code into ChatGPT or modify the official application's files.
+
+### Compatibility check
+
+v0.5.4 added support for both text-based conversation titles and the newer title button. v0.5.5 adds the current conversation directly and recognizes a uniquely marked visible sidebar row when the header does not expose a title. Conflicting or ambiguous signals are not used. A read-only probe on Windows package `26.1212.2500.0` (December 15, 2026) verified conversation-header matching, sidebar discovery, title-bar placement and running/unread markers. Live conversation switching was not exercised during this check.
+
+v0.5.6 automatically detects the version of the running official app, then reuses normal read-only sidebar snapshots to assess compatibility. Choose **⋯ → 相容性** to see the detected version and request another check. Three consecutive eligible foreground failures trigger an attention notice when the rail is visible; successful reads recover automatically. Background, minimized and narrow-window failures are ignored. The local `compatibility.json` report records only the detected version, check time and diagnostic flags/counts, not conversation titles or content. This is a diagnostic, not an automatic patch or updater; if the rail cannot appear, inspect the local report instead.
 
 ### Known limitations
 

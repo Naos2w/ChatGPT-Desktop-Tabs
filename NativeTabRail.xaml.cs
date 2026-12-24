@@ -14,6 +14,7 @@ namespace WorkspaceNative;
 public partial class NativeTabRail : Window
 {
     private readonly RailState _state;
+    private readonly CompatibilityMonitor _compatibility;
     private readonly bool _preview;
     private readonly DispatcherTimer _timer=new(){Interval=TimeSpan.FromMilliseconds(180)};
     private readonly RailVisibility _visibility=new();
@@ -43,6 +44,7 @@ public partial class NativeTabRail : Window
     public NativeTabRail(RailState state,bool preview=false)
     {
         _state=state;_preview=preview;
+        _compatibility=new(preview?null:CompatibilityMonitor.Pathname);
         InitializeComponent();
         if(_preview)SeedPreviewActivity();
         ApplyTheme();
@@ -110,7 +112,7 @@ public partial class NativeTabRail : Window
         }
         if(_state.Tabs.Count==0)
         {
-            var empty=new TextBlock{Text="＋ 加入常用對話",Margin=new Thickness(9,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+            var empty=new TextBlock{Text="＋ 加入目前對話",Margin=new Thickness(9,0,8,0),VerticalAlignment=VerticalAlignment.Center};
             empty.SetResourceReference(TextBlock.ForegroundProperty,"Muted");Tabs.Children.Add(empty);
         }
         UpdateActive();
@@ -149,9 +151,10 @@ public partial class NativeTabRail : Window
             // On startup, attach to the sole official window even when it is
             // behind another app. Never choose arbitrarily among many windows.
             if(found is null&&!targetValid&&candidates.Count==1)found=candidates[0];
-            if(found is not null&&(_target is null||found.Handle!=_target.Handle))
+            if(found is not null&&(_target is null||found.Handle!=_target.Handle||found.Pid!=_target.Pid||found.StartTicks!=_target.StartTicks))
             {
                 _target=found;_snapshot=null;_slot=null;_placement=null;_currentTitle=null;
+                _compatibility.Begin(CompatibilityMonitor.ReadVersion(found),now);
                 _activity.Clear();_lastRead=DateTime.MinValue;UpdateActive();
             }
         }
@@ -200,6 +203,11 @@ public partial class NativeTabRail : Window
             // Do not hide for a failed accessibility read.
             StopMotion();Hide();_placement=null;
         }
+        if(_compatibility.WarningPending&&IsVisible&&targetForeground&&!own&&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen)
+        {
+            _compatibility.Acknowledge();
+            Notice("ChatGPT 介面相容性需要確認。請展開官方側欄並重新檢查；不會自動切換對話或修改官方程式。");
+        }
         bool geometryChanged=(_slot is null||Math.Abs(_slot.Width-width)>20||_slot.Dpi!=dpi)
             &&!Picker.IsOpen&&!_menuOpen&&!NoticePopup.IsOpen;
         if(RailPolling.ShouldRefresh(now,_lastRead,targetExists,related,_state.Tabs.Count>0,_busy,geometryChanged))
@@ -226,17 +234,24 @@ public partial class NativeTabRail : Window
     {
         try
         {
+            if(!_compatibility.VersionKnown)_compatibility.Begin(CompatibilityMonitor.ReadVersion(target),DateTime.UtcNow);
             var s=await Task.Run(()=>NativeSidebar.Read(target.Handle));
-            if(_closing||_target?.Handle!=target.Handle)return;
+            if(_closing||_target!=target)return;
             AcceptSnapshot(s,target.Handle);
+            _compatibility.Observe(s,CompatibilityEligible(target),_state.Tabs.Count>0,DateTime.UtcNow);
         }
         catch(Exception ex) when(ex is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException)
         {
+            if(!_closing&&_target?.Handle==target.Handle)
+                _compatibility.Observe(null,CompatibilityEligible(target),_state.Tabs.Count>0,DateTime.UtcNow);
             // Keep the last valid slot and cached picker data. A transient UIA
             // provider failure is not a window visibility event.
         }
         finally{if(_target?.Handle==target.Handle)_lastRead=DateTime.UtcNow;}
     }
+    private static bool CompatibilityEligible(NativeWindow target)=>
+        NativeSidebar.IsForeground(target.Handle)&&!IsIconic(target.Handle)&&GetWindowRect(target.Handle,out var r)&&
+        (r.Right-r.Left)*96d/Math.Max(96u,NativeSidebar.GetDpiForWindow(target.Handle))>=900;
     private void AcceptSnapshot(SidebarSnapshot s,nint handle)
     {
         // Keep the last usable catalog during temporary provider failures.
@@ -247,7 +262,7 @@ public partial class NativeTabRail : Window
             var dpi=NativeSidebar.GetDpiForWindow(handle);
             _slot=new(s.LeftInset,s.RightInset,s.Height,s.Width,dpi);
         }
-        _currentTitle=s.CurrentTitle;
+        _currentTitle=s.CurrentKey?.Title;
         _activity.Observe(s.Activities,_state.Tabs,DateTime.UtcNow);
         UpdateActive();
     }
@@ -292,21 +307,78 @@ public partial class NativeTabRail : Window
         for(int i=0;i<6;i++){window=GetWindow(window,4);if(window==0)return false;if(window==owner)return true;}
         return false;
     }
-    private async void Add_Click(object sender,RoutedEventArgs e)
+    private async void Add_Click(object sender,RoutedEventArgs e)=>await AddCurrent();
+    private async Task AddCurrent()
+    {
+        Picker.IsOpen=NoticePopup.IsOpen=false;
+        if(_preview)
+        {
+            var previewKey=SidebarSnapshot.MatchCurrentKey(_currentTitle,Available());
+            if(previewKey is not null)AddShortcut(previewKey);
+            else Notice("目前沒有可加入的對話。");
+            return;
+        }
+        var snapshot=await ReadForUserAction(verifyCurrent:true);
+        if(snapshot is null)return;
+        var key=snapshot.CurrentKey;
+        if(key is null)
+        {
+            Notice("無法唯一辨識目前的對話。請先開啟已建立的對話，並展開它所在的官方側欄區段。");
+            return;
+        }
+        if(AddShortcut(key))
+        {
+            _activity.Observe(snapshot.Activities,_state.Tabs,DateTime.UtcNow);
+            UpdateActive();
+        }
+    }
+    private async Task OpenPicker()
     {
         NoticePopup.IsOpen=false;
         if(Picker.IsOpen){Picker.IsOpen=false;return;}
-        Picker.IsOpen=true;
+        if(!_preview)
+        {
+            // Refresh before displaying choices; never replace the list while
+            // the user is selecting an item, or rely on a stale nonempty list.
+            var snapshot=await ReadForUserAction(verifyCurrent:false);
+            if(snapshot is null)return;
+            if(snapshot.Rows.Count==0){Notice("目前無法讀取官方側欄，請先展開對話清單。");return;}
+        }
         FindBox.Text="";
         RenderChoices();
-        // Do not replace a list while the user may be pressing an item.
-        // Cached choices remain usable; only fill the initial empty picker.
-        if(!_preview&&_target is not null&&!_busy&&Choices.Items.Count==0)
+        Picker.IsOpen=true;
+    }
+    private bool RelatedTo(NativeWindow target)
+    {
+        if(_closing||_target?.Handle!=target.Handle||!IsWindow(target.Handle))return false;
+        var fg=GetForegroundWindow();
+        return fg==target.Handle||IsOwnForeground(fg)||OwnedBy(fg,target.Handle);
+    }
+    private async Task<SidebarSnapshot?> ReadForUserAction(bool verifyCurrent)
+    {
+        if(_busy){Notice("正在同步對話，請稍候再試。");return null;}
+        if(_target is not NativeWindow target||!IsWindow(target.Handle))
+        {Notice("請先開啟官方 ChatGPT 桌面版。");return null;}
+        _busy=true;
+        try
         {
-            var target=_target;
-            await RefreshAsync(target);
-            if(Picker.IsOpen&&_target?.Handle==target.Handle)RenderChoices();
+            if(_refreshTask is {IsCompleted:false})await _refreshTask;
+            if(!RelatedTo(target))return null;
+            var snapshot=await Task.Run(()=>{
+                var s=NativeSidebar.Read(target.Handle);
+                // Do not add a different conversation if the header changed
+                // while the accessibility snapshot was being collected.
+                if(verifyCurrent&&s.CurrentKey is ChatKey key&&NativeSidebar.ReadCurrentKey(target.Handle)!=key)
+                    return s with {CurrentTitle=null,AllowSelectionFallback=false};
+                return s;
+            });
+            if(!RelatedTo(target))return null;
+            AcceptSnapshot(snapshot,target.Handle);
+            return snapshot;
         }
+        catch(Exception ex) when(ex is ElementNotAvailableException or InvalidOperationException or COMException or ArgumentException)
+        {Notice("官方介面暫時無法讀取，請重新展開側欄後再試。");return null;}
+        finally{_busy=false;_lastRead=DateTime.UtcNow;}
     }
     private void Picker_Opened(object? sender,EventArgs e){FindBox.Focus();Keyboard.Focus(FindBox);}
     private void Find_Changed(object sender,TextChangedEventArgs e){if(Choices is not null)RenderChoices();}
@@ -324,12 +396,17 @@ public partial class NativeTabRail : Window
         if(list.Count>0)Choices.SelectedIndex=0;
         PickerInfo.Text=list.Count==0?"沒有符合的可加入對話；請展開官方側欄或調整搜尋。":$"{list.Count} 個對話可加入 · 保留原有區段";
     }
+    private bool AddShortcut(ChatKey key)
+    {
+        if(_state.Tabs.Contains(key)){RevealTab(key);return true;}
+        if(_state.Tabs.Count>=50){Notice("最多保留 50 個分頁，請先關閉不用的分頁。");return false;}
+        _state.Tabs.Add(key);Persist();Rebuild();RevealTab(key);
+        return true;
+    }
     private async Task Add(ChatKey key)
     {
-        if(_state.Tabs.Contains(key))return;
-        if(_state.Tabs.Count>=50){Notice("最多保留 50 個分頁，請先關閉不用的分頁。");return;}
-        _state.Tabs.Add(key);Persist();Rebuild();Picker.IsOpen=false;
-        await Navigate(key);
+        Picker.IsOpen=false;
+        if(AddShortcut(key))await Navigate(key);
     }
     private async void Choice_Click(object sender,RoutedEventArgs e){e.Handled=true;if(sender is Button{Tag:ChatKey k})await Add(k);}
     private async void Choice_DoubleClick(object sender,MouseButtonEventArgs e){if(Choices.SelectedItem is ChatKey k)await Add(k);}
@@ -373,10 +450,15 @@ public partial class NativeTabRail : Window
     private void More_Click(object sender,RoutedEventArgs e)
     {
         var menu=new ContextMenu();
+        var search=new MenuItem{Header="搜尋並加入既有對話…"};search.Click+=async (_,_)=>await OpenPicker();
         var theme=new MenuItem{Header=_state.Dark?"切換淺色":"切換深色"};theme.Click+=(_,_)=>{_state.Dark=!_state.Dark;ApplyTheme();Rebuild();Persist();};
         var refresh=new MenuItem{Header="重新連接官方桌面版"};refresh.Click+=(_,_)=>{_lastRead=DateTime.MinValue;};
         var quit=new MenuItem{Header="離開分頁列"};quit.Click+=(_,_)=>Close();
-        menu.Items.Add(theme);menu.Items.Add(refresh);menu.Items.Add(new Separator());menu.Items.Add(quit);
+        var report=_compatibility.VersionKnown?_compatibility.Report:null;
+        var status=report?.Status switch{"Healthy"=>"正常","NeedsAttention"=>"需要確認",_=>"等待檢查"};
+        var compatibility=new MenuItem{Header=$"相容性：{status}（{report?.Version??"版本待確認"}） · 重新檢查"};
+        compatibility.Click+=(_,_)=>{_compatibility.Recheck(DateTime.UtcNow);_lastRead=DateTime.MinValue;};
+        menu.Items.Add(search);menu.Items.Add(new Separator());menu.Items.Add(theme);menu.Items.Add(refresh);menu.Items.Add(compatibility);menu.Items.Add(new Separator());menu.Items.Add(quit);
         menu.PlacementTarget=(UIElement)sender;
         _menuOpen=true;menu.Closed+=(_,_)=>_menuOpen=false;menu.IsOpen=true;
     }
@@ -560,7 +642,25 @@ public partial class NativeTabRail : Window
         var secondKey=_state.Tabs[1];_activity.Observe(new(true,new Dictionary<ChatKey,ActivityObservation>{[secondKey]=new(ActivityEvidence.NoMarker)}),_state.Tabs,DateTime.UtcNow);UpdateActive();
         Check(!icons[1].UnreadVisible&&icons[1].State==TabActivity.Finished,"clearing unread preserves completion");
         Check(Available().Count()==4,"picker source");
+        var currentKey=_state.Tabs[0];
         _state.Tabs.RemoveAt(0);Rebuild();Check(Tabs.Children.Count==3,"remove shortcut");
+        _currentTitle=currentKey.Title;
+        AddButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(_state.Tabs.Count==4&&_state.Tabs.Contains(currentKey)&&!Picker.IsOpen,"plus adds current conversation directly");
+        AddButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(_state.Tabs.Count==4,"plus does not duplicate an existing shortcut");
+        _currentTitle=null;AddButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(_state.Tabs.Count==4,"unidentified current conversation adds nothing");
+        Check(SidebarSnapshot.MatchCurrentKey("A",[new("A","Recent"),new("A","Project")]) is null,"ambiguous current title is not guessed");
+        Check(SidebarSnapshot.MatchCurrentKey("A",[new("A","Recent"),new("B","Project")])==new ChatKey("A","Recent"),"unique current title retains exact section");
+        Check(SidebarSnapshot.MatchCurrentKey("A",[new("A","Recent"),new("A","Recent")]) is null,"duplicate rows are not guessed");
+        var a=new ChatKey("A","Recent");var b=new ChatKey("B","Project");
+        Check(SidebarSnapshot.MatchCurrentKey(null,[a,b],[a],true)==a,"unique marked row identifies hidden header");
+        Check(SidebarSnapshot.MatchCurrentKey(null,[a,b],[a],false) is null,"unmatched visible header forbids fallback");
+        Check(SidebarSnapshot.MatchCurrentKey("B",[a,b],[a],true) is null,"conflicting header and marker rejected");
+        Check(SidebarSnapshot.MatchCurrentKey(null,[a,b],[a,b],true) is null,"multiple marked rows rejected");
+        Check(SidebarSnapshot.MatchCurrentKey(null,[a,a],[a],true) is null,"duplicate selected key rejected");
+        _state.Tabs.Remove(currentKey);Rebuild();
         FindBox.Text="產品";RenderChoices();Check(Choices.Items.Count==1,"search actual title");
         var key=(ChatKey)Choices.Items[0];_state.Tabs.Add(key);Rebuild();Check(Tabs.Children.Count==4,"add shortcut");
         var existing=Tabs.Children.OfType<Border>().First(x=>Equals(x.Tag,key));

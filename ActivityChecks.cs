@@ -10,6 +10,19 @@ internal static class ActivityChecks
         DateTime T(double seconds)=>now.AddSeconds(seconds);
         void Put(double seconds,ActivityEvidence evidence,bool unread=false)=>tracker.Observe(new(true,new Dictionary<ChatKey,ActivityObservation>{[a]=new(evidence,unread)}),[a,b],T(seconds));
         TabActivity Get(double seconds)=>tracker.Get(a,T(seconds));
+        var text=System.Windows.Automation.ControlType.Text;
+        var button=System.Windows.Automation.ControlType.Button;
+        const string titleClass="conversation-header-control text-conversation-title";
+        string? Header(params (System.Windows.Automation.ControlType,string,string,bool)[] candidates)=>
+            NativeSidebar.MatchHeaderTitle(["A","B"],candidates);
+        Check(Header((text,"","A",false))=="A","legacy text header");
+        Check(Header((button,titleClass,"A",false))=="A","new title button");
+        Check(Header((button,"conversation-header-control","A",false)) is null,"unrelated header action rejected");
+        Check(Header((button,"not-conversation-header-control text-conversation-title","A",false)) is null,"exact title class tokens required");
+        Check(Header((button,titleClass,"A",true)) is null,"hidden title rejected");
+        Check(Header((button,titleClass,"unknown",false)) is null,"unlisted title rejected");
+        Check(Header((text,"","A",false),(button,titleClass,"A",false))=="A","same title corroboration");
+        Check(Header((text,"","A",false),(button,titleClass,"B",false)) is null,"conflicting titles rejected");
         Check(NativeActivity.StatusLabel("處理中")==ActivityEvidence.Running,"official localized processing");
         Check(NativeActivity.StatusLabel("已完成")==ActivityEvidence.Completed,"explicit completion");
         Check(NativeActivity.StatusLabel("not processing")==ActivityEvidence.Unknown,"no substring guesses");

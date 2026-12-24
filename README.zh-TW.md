@@ -4,7 +4,7 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-Windows · C# / WPF · .NET 9 · v0.5.3
+Windows · C# / WPF · .NET 9 · v0.5.6
 
 ChatGPT Desktop Tabs 是一款非官方 Windows 桌面輔助工具，為現有的 ChatGPT 桌面程式增加精簡的對話 Tab Bar。保留原本的側欄、專案、Chat、Work 與 Codex 介面，直接在視窗頂部切換常用對話。
 
@@ -67,7 +67,8 @@ cd ChatGPT-Desktop-Tabs
 
 | 操作 | 使用方法 |
 | --- | --- |
-| 加入對話 | 點擊 **+**，搜尋官方側欄可取得的對話並選取。 |
+| 加入目前對話 | 點擊 **+**，直接把目前正在查看的對話加入分頁；已加入時直接顯示既有分頁，不重複新增。 |
+| 搜尋其他對話 | 點擊 **⋯ → 搜尋並加入既有對話…**，即時讀取官方側欄後搜尋並選取。 |
 | 切換對話 | 點擊對應的 Tab。 |
 | 關閉分頁 | 點擊 **×**，只移除分頁捷徑，不會刪除原始對話。 |
 | 左右捲動 | 將滑鼠移到分頁列，向上／向下滾動可向左／向右移動，也可使用水平滾輪或左右箭頭。 |
@@ -81,7 +82,7 @@ cd ChatGPT-Desktop-Tabs
 
 | 快捷鍵 | 功能 |
 | --- | --- |
-| `Ctrl + T` | 開啟對話選擇器 |
+| `Ctrl + T` | 直接加入目前對話 |
 | `Ctrl + 1` ～ `Ctrl + 9` | 切換至對應的已儲存分頁 |
 | `Esc` | 關閉對話選擇器或提示視窗 |
 
@@ -114,25 +115,25 @@ cd ChatGPT-Desktop-Tabs
 手動建置：
 
 ```powershell
-dotnet build -c Release -o bin\rail-v0.5.3
+dotnet build -c Release -o bin\rail-v0.5.6
 ```
 
 執行本次建置：
 
 ```powershell
-.\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe
+.\bin\rail-v0.5.6\ChatGPT.Workspace.Native.exe
 ```
 
 執行 WPF 介面、狀態機及捲動回歸測試：
 
 ```powershell
-$exe = (Resolve-Path .\bin\rail-v0.5.3\ChatGPT.Workspace.Native.exe).Path
+$exe = (Resolve-Path .\bin\rail-v0.5.6\ChatGPT.Workspace.Native.exe).Path
 $p = Start-Process $exe -ArgumentList '--rail-self-test','--output','rail-test.txt' -Wait -PassThru
 Get-Content rail-test.txt
 $p.ExitCode
 ```
 
-結束碼 `0` 代表測試通過。v0.5.3 已通過 115 項本機回歸檢查，包含 37 項分頁介面、35 項狀態邏輯、24 項捲動模型及 19 項捲動介面檢查。
+結束碼 `0` 代表測試通過。v0.5.6 已通過 146 項本機回歸檢查，包含 48 項分頁介面與對話選取、43 項狀態邏輯與標題辨識、24 項捲動模型、19 項捲動介面及 12 項版本相容性檢查。
 
 選用的唯讀桌面檢測及示範介面渲染：
 
@@ -171,6 +172,12 @@ Start-Process $exe -ArgumentList '--rail-preview','--output','rail-dark.png' -Wa
 - 不收集對話內文、帳號憑證、Cookie 或 API Key，不發送遙測資料，也不架設外部服務。
 - 私人設定、診斷紀錄及真實帳號截圖不納入儲存庫；公開的介面預覽只包含虛構示範資料。
 - 不向 ChatGPT 注入程式碼，也不修改官方程式檔案。
+
+### 相容性驗證
+
+v0.5.4 新增對舊版文字標題與新版對話標題按鈕的支援。v0.5.5 支援直接加入目前對話，並在標題未顯示時辨識官方側欄中唯一可確認的選取項目；訊號衝突或有歧義時不會猜測。2026 年 12 月 15 日於 Windows 套件 `26.1212.2500.0` 進行唯讀檢測，確認對話標題、側欄、分頁列可用空間及執行中／未讀標記皆可取得；本次未實際切換對話。
+
+v0.5.6 自動偵測執行中的官方程式版本，沿用原有的唯讀側欄快照評估相容性。點擊 **⋯ → 相容性** 可查看版本及重新檢查。連續三次有效的前景檢測失敗才在分頁列可見時提示，成功讀取後自動恢復；背景、最小化及過窄視窗的失敗不計入。`compatibility.json` 本機報告只記錄版本、檢查時間、診斷旗標及數量，不含對話名稱或內文。此功能僅診斷，不會自動修補或更新程式；若分頁列完全無法顯示，可查看本機報告。
 
 ### 已知限制
 

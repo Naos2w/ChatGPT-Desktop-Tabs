@@ -36,7 +36,7 @@
             <Button x:Name="PrevButton" Content="‹" Style="{StaticResource RailButton}" Click="Prev_Click" ToolTip="向左捲動（向上滾輪）" AutomationProperties.Name="向左捲動" Padding="3,0" Width="24" FontSize="17"/>
             <Button x:Name="NextButton" Content="›" Style="{StaticResource RailButton}" Click="Next_Click" ToolTip="向右捲動（向下滾輪）" AutomationProperties.Name="向右捲動" Padding="3,0" Width="24" FontSize="17"/>
             <Border BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0" Margin="3,5,3,5"/>
-            <Button x:Name="AddButton" Content="+" Style="{StaticResource RailButton}" Click="Add_Click" ToolTip="從官方側欄加入對話" AutomationProperties.Name="加入對話" Padding="4,0" Width="30" FontSize="19"/>
+            <Button x:Name="AddButton" Content="+" Style="{StaticResource RailButton}" Click="Add_Click" ToolTip="加入目前對話（Ctrl+T）" AutomationProperties.Name="加入目前對話" Padding="4,0" Width="30" FontSize="19"/>
             <Button Content="⋯" Style="{StaticResource RailButton}" Click="More_Click" ToolTip="分頁列選項" AutomationProperties.Name="分頁列選項" Padding="3,0" Width="28" FontSize="18"/>
         </StackPanel>
         <Popup x:Name="Picker" PlacementTarget="{Binding ElementName=AddButton}" Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="None" Opened="Picker_Opened">

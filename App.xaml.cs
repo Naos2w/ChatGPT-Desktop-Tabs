@@ -78,7 +78,7 @@ public partial class App : Application
                 {
                     var report=e.Args.Contains("--probe-tabs")?NativeSidebar.Probe():
                         e.Args.Contains("--verify-switch")?NativeSidebar.VerifySwitch():
-                        $"RAIL UI PASS {new NativeTabRail(NativeTabRail.PreviewState(),true).RunChecks()} checks\nACTIVITY PASS {ActivityChecks.Run()} checks\nSCROLL MODEL PASS {RailScrollChecks.Run()} checks\nSCROLL UI PASS {new NativeTabRail(NativeTabRail.PreviewState(true),true).RunScrollUiChecks()} checks";
+                        $"RAIL UI PASS {new NativeTabRail(NativeTabRail.PreviewState(),true).RunChecks()} checks\nACTIVITY PASS {ActivityChecks.Run()} checks\nSCROLL MODEL PASS {RailScrollChecks.Run()} checks\nSCROLL UI PASS {new NativeTabRail(NativeTabRail.PreviewState(true),true).RunScrollUiChecks()} checks\nCOMPATIBILITY PASS {CompatibilityMonitor.RunChecks()} checks";
                     File.WriteAllText(output,report);
                 }
                 Shutdown(0);
