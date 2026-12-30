@@ -4,11 +4,29 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-Windows · C# / WPF · .NET 9 · v0.5.6
+Windows · Rust / Win32 (v0.6.0-alpha.8 preview) · Legacy C# / WPF (v0.5.6)
 
 ChatGPT Desktop Tabs is an unofficial Windows companion that adds a compact conversation tab bar to the existing ChatGPT desktop app. Keep the original sidebar, projects, Chat, Work and Codex interface; switch between your frequently used conversations from the top of the window.
 
 It is a native overlay, not a browser extension, embedded website, replacement ChatGPT client or modification of the official application. It uses your existing signed-in desktop app and does not require an OpenAI API key.
+
+## Latest release — Rust preview
+
+[Download v0.6.0-alpha.8 for Windows x64](https://github.com/Naos2w/ChatGPT-Desktop-Tabs/releases/tag/v0.6.0-alpha.8). This is a portable, unsigned preview: extract the ZIP, open the official desktop app, and double-click `Start-Tabs.cmd`. No .NET runtime or additional ChatGPT login is needed. Stop the legacy tab rail first; both editions share single-instance protection. See the [Rust build and verification notes](rust-native/README.md).
+
+| Improvement | Local verification |
+| --- | --- |
+| Native Rust / Win32 runtime | 21–24 MiB working set; historical WPF sample 152–162 MiB (different runs). |
+| Priority navigation | Clicks supersede background scans; completion wakes the UI without waiting for a polling timer. |
+| Instant foreground return | Two focus returns observed within the same 20 ms sampling interval; cache is validated against window geometry and DPI. |
+| Background status sync | Adaptive 3–10 second polling, with guarded UI Automation navigation only on deliberate clicks. |
+| Verification | 22 unit tests passed; short memory sampling showed no sustained increase. Long-duration and high-frequency interaction testing remains pending. |
+
+Rust currently supports direct **+** on the current conversation, tab switching, removal, wheel scrolling and theme toggling via **⋯**. The WPF search picker, keyboard shortcuts, settings menu and full accessibility are not yet ported. Rust stores its own state in `rail-rust.json` and can read legacy settings when that file does not exist. It does not automatically install a startup task on other computers; see the portable package instructions for optional Windows logon startup.
+
+## Legacy WPF edition (v0.5.6)
+
+The remaining screenshots, controls and build instructions describe the retained WPF edition.
 
 ## Preview
 
@@ -44,7 +62,7 @@ These are previews rendered by the actual WPF tab bar using fictional conversati
 - .NET 9 SDK when building from source: [Download .NET 9](https://dotnet.microsoft.com/en-us/download/dotnet/9.0).
 - .NET 9 Desktop Runtime if running an already-built executable instead of building it.
 
-A separate GitHub Release installer is not currently provided.
+The legacy WPF edition is built from source; the portable Rust preview is available above.
 
 ### Run from source
 

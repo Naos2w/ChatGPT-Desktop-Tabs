@@ -20,6 +20,8 @@ rail-*.txt
 
 # Local conversation metadata and secrets (never commit)
 rail.json
+rail-rust.json
+compatibility.json
 workspace.json
 .env
 .env.*

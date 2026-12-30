@@ -4,11 +4,29 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
-Windows · C# / WPF · .NET 9 · v0.5.6
+Windows · Rust / Win32（v0.6.0-alpha.8 預覽版）· 舊版 C# / WPF（v0.5.6）
 
 ChatGPT Desktop Tabs 是一款非官方 Windows 桌面輔助工具，為現有的 ChatGPT 桌面程式增加精簡的對話 Tab Bar。保留原本的側欄、專案、Chat、Work 與 Codex 介面，直接在視窗頂部切換常用對話。
 
 本工具採用原生浮動視窗，不是瀏覽器擴充套件、內嵌網頁、替代版 ChatGPT 客戶端，也不修改官方程式。沿用原本已登入的桌面版，不需要額外的 OpenAI API Key。
+
+## 最新版本 — Rust 預覽版
+
+[下載 Windows x64 v0.6.0-alpha.8](https://github.com/Naos2w/ChatGPT-Desktop-Tabs/releases/tag/v0.6.0-alpha.8)。這是免安裝、未簽章的預覽版：解壓縮 ZIP，開啟官方 ChatGPT 桌面版，再雙擊 `Start-Tabs.cmd`。不需要 .NET Runtime 或重新登入 ChatGPT。請先關閉舊版分頁工具，兩個版本共用單例保護。詳細資訊請參考 [Rust 建置與驗證](rust-native/README.md)。
+
+| 改善項目 | 本機驗證結果 |
+| --- | --- |
+| 原生 Rust / Win32 | 實體記憶體約 21–24 MiB；舊版 WPF 歷史樣本約 152–162 MiB（不同測試）。 |
+| 切換優先 | 點擊優先於背景掃描，完成後直接通知介面，不必等待輪詢。 |
+| 切回視窗即時顯示 | 兩次切回皆在同一個 20ms 取樣週期內顯示，位置與 DPI 仍會安全驗證。 |
+| 背景狀態同步 | 自適應 3–10 秒同步，僅有使用者主動點擊才會執行受保護的 UI Automation 導覽。 |
+| 驗證 | 22 項測試通過；短期記憶體監測未見持續增長，長時間與高頻操作測試尚待驗證。 |
+
+Rust 目前支援直接點 **+** 加入當前對話、切換、移除、滾輪水平捲動，以及透過 **⋯** 切換主題。WPF 的搜尋選擇器、鍵盤快捷鍵、完整設定選單及無障礙功能尚未移植。Rust 使用獨立的 `rail-rust.json` 保存設定；若該檔不存在才讀取舊版設定。其他電腦解壓後不會自動安裝開機排程，可依免安裝包說明選擇 Windows 登入時啟動。
+
+## 舊版 WPF（v0.5.6）
+
+以下介面預覽、功能操作及建置說明均為保留的 WPF 版本。
 
 ## 介面預覽
 
@@ -44,7 +62,7 @@ ChatGPT Desktop Tabs 是一款非官方 Windows 桌面輔助工具，為現有�
 - 從原始碼建置需安裝 .NET 9 SDK：[下載 .NET 9](https://dotnet.microsoft.com/en-us/download/dotnet/9.0)。
 - 若直接執行已建置的程式，則需要 .NET 9 Desktop Runtime。
 
-目前尚未另外提供 GitHub Release 安裝包。
+舊版 WPF 仍由原始碼建置；上方已提供 Rust 免安裝預覽版。
 
 ### 從原始碼啟動
 
